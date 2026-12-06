@@ -208,6 +208,7 @@ Uint8List _minimalPsd2x2(int r, int g, int b) {
     out.add([(v >> 24) & 0xFF, (v >> 16) & 0xFF]);
     out.add([(v >> 8) & 0xFF, v & 0xFF]);
   }
+
   out.add('8BPS'.codeUnits);
   u16(1);
   out.add(List<int>.filled(6, 0));
