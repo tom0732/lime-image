@@ -11,7 +11,10 @@ import 'package:limeimage/services/folder_service.dart';
 import 'package:limeimage/services/image_service.dart';
 import 'package:path/path.dart' as p;
 
-Uint8List _buildTiffWithOrientation(int? orientation, {required Endian endian}) {
+Uint8List _buildTiffWithOrientation(
+  int? orientation, {
+  required Endian endian,
+}) {
   final little = endian == Endian.little;
   final hasTag = orientation != null;
   final count = hasTag ? 1 : 0;
@@ -147,14 +150,16 @@ void main() {
       for (final endian in [Endian.little, Endian.big]) {
         for (var ori = 1; ori <= 8; ori++) {
           final tiff = _buildTiffWithOrientation(ori, endian: endian);
-          expect(_fast(tiff, ImageFormat.tiff), await _exifPkgOrientation(tiff));
+          final expTiff = await _exifPkgOrientation(tiff);
+          expect(_fast(tiff, ImageFormat.tiff), expTiff);
 
           final jpeg = _buildJpegWithApp1(
             tiff,
             withXmpBefore: ori.isEven,
             extraFfPadding: false,
           );
-          expect(_fast(jpeg, ImageFormat.jpeg), await _exifPkgOrientation(jpeg));
+          final expJpeg = await _exifPkgOrientation(jpeg);
+          expect(_fast(jpeg, ImageFormat.jpeg), expJpeg);
         }
       }
       final padded = _buildJpegWithApp1(
