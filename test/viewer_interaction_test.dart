@@ -261,6 +261,7 @@ void main() {
       expect(currentCursor(), MouseCursor.defer);
 
       await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
     },
   );
 

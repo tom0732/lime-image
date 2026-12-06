@@ -414,7 +414,7 @@ class _ImageCanvasState extends State<ImageCanvas>
   }
 
   Future<void> _startDesktopWindowDrag() async {
-    if (Platform.isWindows || PlatformOps.forceNativeWindowOpsForTest) {
+    if (PlatformOps.supportsNativeWindowDrag) {
       final started = await PlatformOps.beginWindowDrag();
       if (!started && mounted) {
         _nativeWindowDragging = false;

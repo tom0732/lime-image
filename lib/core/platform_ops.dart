@@ -44,6 +44,9 @@ class PlatformOps {
   static bool get _supportsNativeWindowOps =>
       Platform.isWindows || forceNativeWindowOpsForTest;
 
+  /// 当前平台是否支持原生无闪烁桌面拖窗通道（Windows 原生捕获拖窗）。
+  static bool get supportsNativeWindowDrag => _supportsNativeWindowOps;
+
   static void emitOpenFiles(List<String> paths) {
     if (paths.isNotEmpty) _openFiles.add(paths);
   }
