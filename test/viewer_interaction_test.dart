@@ -61,7 +61,7 @@ class _FakeImages extends Fake implements ImageService {
   void pin(String path) {}
 
   @override
-  void prefetch(List<String> paths, int targetWidth) {}
+  Future<void> prefetch(Iterable<String> paths, int targetWidth) async {}
 
   @override
   Future<DecodedImage> load(String path, {required int targetWidth}) async =>
