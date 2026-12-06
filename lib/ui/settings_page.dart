@@ -305,13 +305,6 @@ class _SettingsPageState extends State<SettingsPage> {
       (v) => _set(() => cfg.theme = v),
     ),
     _colorRow(),
-    _dropdown<BackgroundStyle>(
-      lt("画布背景"),
-      cfg.background,
-      BackgroundStyle.values,
-      (v) => v.label,
-      (v) => _set(() => cfg.background = v),
-    ),
     _slider(
       lt("界面圆角"),
       cfg.cornerRadius,

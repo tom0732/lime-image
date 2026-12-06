@@ -1,7 +1,8 @@
 #include "flutter_window.h"
 
-#include <imm.h>
 #include <commctrl.h>
+#include <dwmapi.h>
+#include <imm.h>
 #include <windowsx.h>
 
 #pragma comment(lib, "comctl32.lib")
@@ -11,6 +12,42 @@
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
+
+#ifndef DWMWA_WINDOW_CORNER_PREFERENCE
+#define DWMWA_WINDOW_CORNER_PREFERENCE 33
+#endif
+#ifndef DWMWCP_DONOTROUND
+#define DWMWCP_DONOTROUND 1
+#endif
+#ifndef DWMWA_BORDER_COLOR
+#define DWMWA_BORDER_COLOR 34
+#endif
+#ifndef DWMWA_COLOR_NONE
+#define DWMWA_COLOR_NONE 0xFFFFFFFE
+#endif
+
+enum AccentState : DWORD {
+  ACCENT_DISABLED = 0,
+  ACCENT_ENABLE_GRADIENT = 1,
+  ACCENT_ENABLE_TRANSPARENTGRADIENT = 2,
+};
+
+struct AccentPolicy {
+  AccentState accent_state;
+  DWORD accent_flags;
+  DWORD gradient_color;
+  DWORD animation_id;
+};
+
+struct WindowCompositionAttribData {
+  DWORD attrib;
+  PVOID pv_data;
+  SIZE_T cb_data;
+};
+
+constexpr DWORD kWcaAccentPolicy = 19;
+using SetWindowCompositionAttributeFn =
+    BOOL(WINAPI*)(HWND, WindowCompositionAttribData*);
 
 // Use one synchronous, DPI-aware hit test for both the Flutter child and
 // the top-level window. Flutter must not compete with native resize cursors.
@@ -43,20 +80,6 @@ LRESULT ResizeHitTest(HWND hwnd, LPARAM position) {
   if (top) return HTTOP;
   if (bottom) return HTBOTTOM;
   return HTCLIENT;
-}
-
-LRESULT CALLBACK ResizeChildProc(HWND hwnd, UINT message, WPARAM wparam,
-                                 LPARAM lparam, UINT_PTR id,
-                                 DWORD_PTR reference) {
-  if (message == WM_NCHITTEST &&
-      ResizeHitTest(reinterpret_cast<HWND>(reference), lparam) != HTCLIENT) {
-    // Let the parent handle the native sizing loop, not Flutter gestures.
-    return HTTRANSPARENT;
-  }
-  if (message == WM_NCDESTROY) {
-    ::RemoveWindowSubclass(hwnd, ResizeChildProc, id);
-  }
-  return ::DefSubclassProc(hwnd, message, wparam, lparam);
 }
 
 void ApplyIme(HWND hwnd, bool enabled) {
@@ -104,9 +127,11 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
   lime_bootstrap::MarkWindowRole(GetHandle(), launch_plan_.role);
-  ::SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(),
-                      ResizeChildProc, 1,
-                      reinterpret_cast<DWORD_PTR>(GetHandle()));
+  flutter_view_hwnd_ = flutter_controller_->view()->GetNativeWindow();
+  hand_cursor_ = ::LoadCursor(nullptr, IDC_HAND);
+  arrow_cursor_ = ::LoadCursor(nullptr, IDC_ARROW);
+  ::SetWindowSubclass(flutter_view_hwnd_, FlutterWindow::ResizeChildProc, 1,
+                      reinterpret_cast<DWORD_PTR>(this));
 
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
       flutter_controller_->engine()->messenger(), "limeimage/platform",
@@ -122,6 +147,19 @@ bool FlutterWindow::OnCreate() {
           }
           SetImeEnabled(enabled);
           result->Success();
+        } else if (call.method_name() == "applyTransparentViewerStyle") {
+          ApplyTransparentViewerStyle();
+          result->Success();
+        } else if (call.method_name() == "setGrabbingCursor") {
+          bool enabled = false;
+          if (const auto* value = std::get_if<bool>(call.arguments())) {
+            enabled = *value;
+          }
+          SetGrabbingCursor(enabled);
+          result->Success();
+        } else if (call.method_name() == "beginWindowDrag") {
+          const bool started = BeginWindowDrag();
+          result->Success(flutter::EncodableValue(started));
         } else if (call.method_name() == "consumePendingFiles") {
           dart_channel_ready_ = true;
           flutter::EncodableList list;
@@ -145,6 +183,7 @@ bool FlutterWindow::OnCreate() {
 
   // Disable the IME by default: single-key shortcuts win over CJK input.
   SetImeEnabled(false);
+  ApplyTransparentViewerStyle();
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
@@ -159,6 +198,13 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  window_dragging_ = false;
+  grabbing_cursor_ = false;
+  if (flutter_view_hwnd_) {
+    ::RemoveWindowSubclass(flutter_view_hwnd_, FlutterWindow::ResizeChildProc,
+                           1);
+    flutter_view_hwnd_ = nullptr;
+  }
   if (HWND hwnd = GetHandle()) {
     ::RemovePropW(hwnd, lime_bootstrap::kRolePropName);
   }
@@ -212,6 +258,50 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (hit != HTCLIENT) return hit;
   }
 
+  if (message == WM_SETCURSOR && IsGrabbingCursorActive()) {
+    if (window_dragging_ || LOWORD(lparam) == HTCLIENT) {
+      ApplyGrabbingCursor();
+      return TRUE;
+    }
+  }
+
+  if (window_dragging_) {
+    switch (message) {
+      case WM_MOUSEMOVE: {
+        if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+          EndWindowDrag(true);
+          return 0;
+        }
+        POINT cur = {0, 0};
+        if (::GetCursorPos(&cur)) {
+          const int dx = cur.x - drag_start_cursor_.x;
+          const int dy = cur.y - drag_start_cursor_.y;
+          ::SetWindowPos(hwnd, nullptr, drag_start_window_rect_.left + dx,
+                         drag_start_window_rect_.top + dy, 0, 0,
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        ApplyGrabbingCursor();
+        return 0;
+      }
+      case WM_LBUTTONUP:
+        EndWindowDrag(true);
+        return 0;
+      case WM_RBUTTONDOWN:
+      case WM_CANCELMODE:
+        EndWindowDrag(true);
+        break;
+      case WM_CAPTURECHANGED:
+        EndWindowDrag(false);
+        break;
+      default:
+        break;
+    }
+  } else if (grabbing_cursor_ &&
+             (message == WM_CANCELMODE || message == WM_KILLFOCUS ||
+              (message == WM_ACTIVATE && LOWORD(wparam) == WA_INACTIVE))) {
+    grabbing_cursor_ = false;
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -238,4 +328,138 @@ void FlutterWindow::SetImeEnabled(bool enabled) {
   }
   ApplyIme(hwnd, enabled);
   ::EnumChildWindows(hwnd, ApplyImeToChild, enabled ? 1 : 0);
+}
+
+void FlutterWindow::ApplyTransparentViewerStyle() {
+  if (launch_plan_.role != lime_bootstrap::AppRole::kViewer) {
+    return;
+  }
+  HWND hwnd = GetHandle();
+  if (!hwnd) {
+    return;
+  }
+  const DWORD corner_pref = DWMWCP_DONOTROUND;
+  ::DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref,
+                          sizeof(corner_pref));
+
+  const COLORREF border_none = DWMWA_COLOR_NONE;
+  ::DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_none,
+                          sizeof(border_none));
+
+  const MARGINS margins = {-1, -1, -1, -1};
+  ::DwmExtendFrameIntoClientArea(hwnd, &margins);
+
+  if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
+    auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
+        ::GetProcAddress(user32, "SetWindowCompositionAttribute"));
+    if (set_wca) {
+      AccentPolicy policy = {
+          ACCENT_ENABLE_TRANSPARENTGRADIENT,
+          0,
+          0x00000000,
+          0,
+      };
+      WindowCompositionAttribData data = {
+          kWcaAccentPolicy,
+          &policy,
+          sizeof(policy),
+      };
+      set_wca(hwnd, &data);
+    }
+  }
+}
+
+void FlutterWindow::SetGrabbingCursor(bool enabled) {
+  if (!enabled && window_dragging_) {
+    return;
+  }
+  grabbing_cursor_ = enabled;
+  if (enabled) {
+    ApplyGrabbingCursor();
+    return;
+  }
+  HWND hwnd = GetHandle();
+  if (!hwnd) {
+    return;
+  }
+  POINT pt = {0, 0};
+  if (::GetCursorPos(&pt) &&
+      ResizeHitTest(hwnd, MAKELPARAM(pt.x, pt.y)) == HTCLIENT) {
+    if (!arrow_cursor_) {
+      arrow_cursor_ = ::LoadCursor(nullptr, IDC_ARROW);
+    }
+    if (arrow_cursor_) {
+      ::SetCursor(arrow_cursor_);
+    }
+  }
+}
+
+bool FlutterWindow::BeginWindowDrag() {
+  HWND hwnd = GetHandle();
+  if (!hwnd || ::IsZoomed(hwnd)) {
+    return false;
+  }
+  if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+    return false;
+  }
+  if (!::GetCursorPos(&drag_start_cursor_) ||
+      !::GetWindowRect(hwnd, &drag_start_window_rect_)) {
+    return false;
+  }
+  window_dragging_ = true;
+  grabbing_cursor_ = true;
+  ::SetCapture(hwnd);
+  ApplyGrabbingCursor();
+  return true;
+}
+
+void FlutterWindow::EndWindowDrag(bool release_capture) {
+  if (!window_dragging_) {
+    return;
+  }
+  window_dragging_ = false;
+  grabbing_cursor_ = false;
+  HWND hwnd = GetHandle();
+  if (release_capture && hwnd && ::GetCapture() == hwnd) {
+    ::ReleaseCapture();
+  }
+  if (!arrow_cursor_) {
+    arrow_cursor_ = ::LoadCursor(nullptr, IDC_ARROW);
+  }
+  if (arrow_cursor_) {
+    ::SetCursor(arrow_cursor_);
+  }
+  if (dart_channel_ready_ && channel_) {
+    channel_->InvokeMethod("windowDragEnded", nullptr);
+  }
+}
+
+void FlutterWindow::ApplyGrabbingCursor() {
+  if (!hand_cursor_) {
+    hand_cursor_ = ::LoadCursor(nullptr, IDC_HAND);
+  }
+  if (hand_cursor_) {
+    ::SetCursor(hand_cursor_);
+  }
+}
+
+// static
+LRESULT CALLBACK FlutterWindow::ResizeChildProc(HWND hwnd, UINT message,
+                                                WPARAM wparam, LPARAM lparam,
+                                                UINT_PTR id,
+                                                DWORD_PTR reference) {
+  auto* self = reinterpret_cast<FlutterWindow*>(reference);
+  if (message == WM_NCHITTEST && self && self->GetHandle() &&
+      ResizeHitTest(self->GetHandle(), lparam) != HTCLIENT) {
+    // Let the parent handle the native sizing loop, not Flutter gestures.
+    return HTTRANSPARENT;
+  }
+  if (message == WM_SETCURSOR && self && self->IsGrabbingCursorActive()) {
+    self->ApplyGrabbingCursor();
+    return TRUE;
+  }
+  if (message == WM_NCDESTROY) {
+    ::RemoveWindowSubclass(hwnd, FlutterWindow::ResizeChildProc, id);
+  }
+  return ::DefSubclassProc(hwnd, message, wparam, lparam);
 }

@@ -327,7 +327,7 @@ class StatusPanel extends StatelessWidget {
                         lt("缩放"),
                         s.mode.isScrollMode
                             ? lt("宽度 {0}%", [(s.stripZoom * 100).round()])
-                            : '${(s.tr.scale * 100).round()}%',
+                            : '${s.displayZoomPercent}%',
                       ),
                     ),
                     _line(context, lt("大小"), formatBytes(entry.size)),

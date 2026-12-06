@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
@@ -30,6 +31,19 @@ class PlatformOps {
       StreamController<List<String>>.broadcast();
   static Stream<List<String>> get openFileEvents => _openFiles.stream;
 
+  /// Windows 原生桌面拖窗结束回调（左键松开、失焦或捕获取消时触发）。
+  static final StreamController<void> _windowDragEnded =
+      StreamController<void>.broadcast();
+  static Stream<void> get windowDragEndedEvents => _windowDragEnded.stream;
+
+  static bool _grabbingCursor = false;
+
+  @visibleForTesting
+  static bool forceNativeWindowOpsForTest = false;
+
+  static bool get _supportsNativeWindowOps =>
+      Platform.isWindows || forceNativeWindowOpsForTest;
+
   static void emitOpenFiles(List<String> paths) {
     if (paths.isNotEmpty) _openFiles.add(paths);
   }
@@ -39,6 +53,9 @@ class PlatformOps {
       if (call.method == 'openFiles') {
         final list = (call.arguments as List?)?.cast<String>() ?? const [];
         emitOpenFiles(list);
+      } else if (call.method == 'windowDragEnded') {
+        _grabbingCursor = false;
+        _windowDragEnded.add(null);
       }
       return null;
     });
@@ -51,6 +68,45 @@ class PlatformOps {
           })
           .catchError((_) => null);
     }
+  }
+
+  /// 幂等施加主看图窗口的无边框全透明样式（Windows DWM 透明合成）。
+  static Future<void> applyTransparentViewerStyle() async {
+    if (!_supportsNativeWindowOps) return;
+    try {
+      await _channel.invokeMethod<void>('applyTransparentViewerStyle');
+    } catch (_) {}
+  }
+
+  /// 开启或关闭 Windows 原生手状光标锁定（按下不放与拖动全过程保持手状）。
+  static Future<void> setGrabbingCursor(bool enabled) async {
+    if (!_supportsNativeWindowOps) return;
+    if (_grabbingCursor == enabled) return;
+    _grabbingCursor = enabled;
+    try {
+      await _channel.invokeMethod<void>('setGrabbingCursor', enabled);
+    } catch (_) {}
+  }
+
+  /// 触发 Windows 原生桌面拖窗；成功接管捕获返回 true，否则返回 false。
+  static Future<bool> beginWindowDrag() async {
+    if (!_supportsNativeWindowOps) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('beginWindowDrag');
+      if (ok == true) {
+        _grabbingCursor = true;
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @visibleForTesting
+  static void resetNativeWindowOpsForTest() {
+    _grabbingCursor = false;
+    forceNativeWindowOpsForTest = false;
   }
 
   /// 查询 C++ Runner 是否已完成原生单实例接管与初始建窗定位。

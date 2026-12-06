@@ -39,14 +39,16 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project, launch_plan);
-  const bool created = launch_plan.initial_bounds_applied
-                           ? window.CreatePhysical(
-                                 L"lime image", launch_plan.x, launch_plan.y,
-                                 launch_plan.width, launch_plan.height,
-                                 launch_plan.background_color)
-                           : window.Create(L"lime image",
-                                           Win32Window::Point(10, 10),
-                                           Win32Window::Size(1280, 720));
+  const bool transparent_viewer =
+      launch_plan.role == lime_bootstrap::AppRole::kViewer;
+  const bool created =
+      launch_plan.initial_bounds_applied
+          ? window.CreatePhysical(L"lime image", launch_plan.x, launch_plan.y,
+                                  launch_plan.width, launch_plan.height,
+                                  launch_plan.background_color,
+                                  transparent_viewer)
+          : window.Create(L"lime image", Win32Window::Point(10, 10),
+                          Win32Window::Size(1280, 720), transparent_viewer);
   if (!created) {
     lime_bootstrap::ReleaseLaunchPlan(&launch_plan);
     ::CoUninitialize();

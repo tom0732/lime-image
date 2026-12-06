@@ -146,6 +146,7 @@ class _ContextMenuRegionState extends State<ContextMenuRegion> {
       AppAction.mode6,
       AppAction.mode7,
       AppAction.mode8,
+      AppAction.mode9,
     ];
     return [
       _item(AppAction.openFile, icon: Icons.folder_open),

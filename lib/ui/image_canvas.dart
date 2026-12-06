@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -5,7 +7,9 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart';
 
+import '../core/platform_ops.dart';
 import '../core/utils.dart';
 import '../models/enums.dart';
 import '../services/image_service.dart';
@@ -160,7 +164,9 @@ class _CanvasSnapshot {
   final bool rtl;
 }
 
-/// 模式 1~6 的画布：滚轮 / 拖动 / 惯性 / 触控板 / 双击
+enum _DragMode { none, panImage, moveWindow }
+
+/// 模式 1~6 / 9 的画布：滚轮 / 拖动 / 惯性 / 触控板 / 双击
 class ImageCanvas extends StatefulWidget {
   const ImageCanvas({super.key, required this.state});
   final ViewerState state;
@@ -190,17 +196,31 @@ class _ImageCanvasState extends State<ImageCanvas>
   _CanvasSnapshot? _previous;
   _CanvasSnapshot? _lastRendered;
 
-  bool _dragging = false;
+  bool _pressingHand = false;
+  bool _nativeWindowDragging = false;
+  _DragMode _dragMode = _DragMode.none;
+  Offset _downLocal = Offset.zero;
   Offset _lastPointer = Offset.zero;
+  StreamSubscription<void>? _dragEndSub;
 
   @override
   void initState() {
     super.initState();
     _enter.value = 1;
+    _dragEndSub = PlatformOps.windowDragEndedEvents.listen((_) {
+      if (!mounted) return;
+      _nativeWindowDragging = false;
+      _dragMode = _DragMode.none;
+      if (_pressingHand) setState(() => _pressingHand = false);
+    });
   }
 
   @override
   void dispose() {
+    _dragEndSub?.cancel();
+    if (_pressingHand) {
+      unawaited(PlatformOps.setGrabbingCursor(false));
+    }
     _inertia?.dispose();
     _wheelPan?.dispose();
     _enter.dispose();
@@ -318,7 +338,7 @@ class _ImageCanvasState extends State<ImageCanvas>
         _stopWheelPan();
         final step = s.settings.zoomStep;
         s.zoomAt(local, dy > 0 ? 1 / step : step);
-        s.showToast('${(s.tr.scale * 100).round()}%');
+        s.showToast('${s.displayZoomPercent}%');
       case WheelAction.scrollVertical:
         _stopInertia();
         _wheelPanBy(Offset(0, -dy.sign * s.settings.scrollStep));
@@ -336,20 +356,56 @@ class _ImageCanvasState extends State<ImageCanvas>
 
   VelocityTracker? _tracker;
 
+  void _setPressingHand(bool value) {
+    if (_pressingHand != value) {
+      setState(() => _pressingHand = value);
+    }
+    unawaited(PlatformOps.setGrabbingCursor(value));
+  }
+
   void _onDown(PointerDownEvent e) {
     _stopInertia();
     _stopWheelPan();
-    final mask = _buttonMask(s.settings.mouseFor(s.mode).panButton);
-    if (e.buttons & mask != 0) {
-      _dragging = true;
-      _lastPointer = e.localPosition;
+    final panBtn = s.settings.mouseFor(s.mode).panButton;
+    final panMask = _buttonMask(panBtn);
+    final isPrimary = (e.buttons & kPrimaryMouseButton) != 0;
+    final isPanBtn = (e.buttons & panMask) != 0;
+    if (!isPrimary && !isPanBtn) return;
+
+    final altPressed = HardwareKeyboard.instance.isAltPressed;
+    final canMoveWindow = !s.isFullscreen && !s.isMaximized;
+    final wantMoveWindow =
+        isPrimary &&
+        canMoveWindow &&
+        (altPressed || !s.canPanImageInside || panBtn != DragButton.left);
+
+    _downLocal = e.localPosition;
+    _lastPointer = e.localPosition;
+    _nativeWindowDragging = false;
+
+    if (wantMoveWindow) {
+      _dragMode = _DragMode.moveWindow;
+      _setPressingHand(true);
+    } else if (isPanBtn && s.canPanImageInside) {
+      _dragMode = _DragMode.panImage;
+      _setPressingHand(true);
       _tracker = VelocityTracker.withKind(e.kind)
         ..addPosition(e.timeStamp, e.position);
+    } else if (isPrimary) {
+      _dragMode = _DragMode.none;
+      _setPressingHand(true);
     }
   }
 
   void _onMove(PointerMoveEvent e) {
-    if (!_dragging) return;
+    if (_dragMode == _DragMode.moveWindow) {
+      if (_nativeWindowDragging) return;
+      if ((e.localPosition - _downLocal).distance < 2.0) return;
+      _nativeWindowDragging = true;
+      unawaited(_startDesktopWindowDrag());
+      return;
+    }
+    if (_dragMode != _DragMode.panImage) return;
     final delta = e.localPosition - _lastPointer;
     _lastPointer = e.localPosition;
     _tracker?.addPosition(e.timeStamp, e.position);
@@ -357,13 +413,47 @@ class _ImageCanvasState extends State<ImageCanvas>
     s.panBy(delta);
   }
 
+  Future<void> _startDesktopWindowDrag() async {
+    if (Platform.isWindows || PlatformOps.forceNativeWindowOpsForTest) {
+      final started = await PlatformOps.beginWindowDrag();
+      if (!started && mounted) {
+        _nativeWindowDragging = false;
+        _dragMode = _DragMode.none;
+        _setPressingHand(false);
+      }
+      return;
+    }
+    try {
+      await windowManager.startDragging();
+    } catch (_) {}
+    if (mounted) {
+      _nativeWindowDragging = false;
+      _dragMode = _DragMode.none;
+      _setPressingHand(false);
+    }
+  }
+
   void _onUp(PointerUpEvent e) {
-    if (_dragging) {
-      _dragging = false;
+    final mode = _dragMode;
+    _dragMode = _DragMode.none;
+    _nativeWindowDragging = false;
+    if (_pressingHand) _setPressingHand(false);
+    if (mode == _DragMode.panImage) {
       final v = _tracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
       _tracker = null;
       _startInertia(v);
+    } else {
+      _tracker = null;
     }
+  }
+
+  void _onCancel(PointerCancelEvent e) {
+    _tracker = null;
+    if (_nativeWindowDragging) {
+      return;
+    }
+    _dragMode = _DragMode.none;
+    if (_pressingHand) _setPressingHand(false);
   }
 
   @override
@@ -379,46 +469,54 @@ class _ImageCanvasState extends State<ImageCanvas>
 
     final quality = _quality();
     _lastRendered = _CanvasSnapshot.fromState(s, quality);
+    final handCursor = Platform.isWindows
+        ? SystemMouseCursors.click
+        : SystemMouseCursors.grabbing;
+    final cursor = _pressingHand ? handCursor : MouseCursor.defer;
 
-    return Listener(
-      onPointerSignal: _onSignal,
-      onPointerDown: _onDown,
-      onPointerMove: _onMove,
-      onPointerUp: _onUp,
-      onPointerPanZoomStart: (_) {
-        _stopInertia();
-        _stopWheelPan();
-      },
-      onPointerPanZoomUpdate: (e) {
-        // 触控板：双指平移 + 捏合缩放
-        if (e.scale != 1.0) {
-          s.zoomAt(e.localPosition, 1 + (e.scale - 1) * 0.35);
-        }
-        if (e.panDelta != Offset.zero) {
-          s.panBy(e.panDelta);
-        }
-      },
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onDoubleTapDown: (d) => _doubleTap(d.localPosition),
-        child: AnimatedBuilder(
-          animation: _enter,
-          builder: (context, _) {
-            final t = Curves.easeOutCubic.transform(_enter.value);
-            final previous = _previous;
-            if (previous == null ||
-                previous.image.disposed ||
-                s.settings.transition == TransitionType.none) {
-              return _liveCanvas(quality);
-            }
-            return Stack(
-              fit: StackFit.expand,
-              children: [
-                _transitionOut(_snapshotCanvas(previous, opacity: 1 - t), t),
-                _transitionIn(_liveCanvas(quality, opacity: t), t),
-              ],
-            );
-          },
+    return MouseRegion(
+      cursor: cursor,
+      child: Listener(
+        onPointerSignal: _onSignal,
+        onPointerDown: _onDown,
+        onPointerMove: _onMove,
+        onPointerUp: _onUp,
+        onPointerCancel: _onCancel,
+        onPointerPanZoomStart: (_) {
+          _stopInertia();
+          _stopWheelPan();
+        },
+        onPointerPanZoomUpdate: (e) {
+          // 触控板：双指平移 + 捏合缩放
+          if (e.scale != 1.0) {
+            s.zoomAt(e.localPosition, 1 + (e.scale - 1) * 0.35);
+          }
+          if (e.panDelta != Offset.zero) {
+            s.panBy(e.panDelta);
+          }
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onDoubleTapDown: (d) => _doubleTap(d.localPosition),
+          child: AnimatedBuilder(
+            animation: _enter,
+            builder: (context, _) {
+              final t = Curves.easeOutCubic.transform(_enter.value);
+              final previous = _previous;
+              if (previous == null ||
+                  previous.image.disposed ||
+                  s.settings.transition == TransitionType.none) {
+                return _liveCanvas(quality);
+              }
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  _transitionOut(_snapshotCanvas(previous, opacity: 1 - t), t),
+                  _transitionIn(_liveCanvas(quality, opacity: t), t),
+                ],
+              );
+            },
+          ),
         ),
       ),
     );
@@ -518,8 +616,10 @@ class _ImageCanvasState extends State<ImageCanvas>
         return FilterQuality.high;
       case Interpolation.auto:
         if (s.interacting) return FilterQuality.low;
-        // 放大超过 1:1 时用 low（避免 medium 的模糊 + 开销）
-        return s.tr.scale > 1.05 ? FilterQuality.low : FilterQuality.medium;
+        // 放大超过物理 1:1 时用 low（避免 medium 的模糊 + 开销）
+        return s.tr.scale > s.originalPixelScale * 1.05
+            ? FilterQuality.low
+            : FilterQuality.medium;
     }
   }
 
@@ -530,7 +630,7 @@ class _ImageCanvasState extends State<ImageCanvas>
       case DoubleClickAction.toggleZoom:
         final fit = s.fitScale(s.mode);
         if ((s.tr.scale - fit).abs() < 0.01) {
-          s.setZoom(1, focal: pos);
+          s.setZoom(s.originalPixelScale, focal: pos);
         } else {
           s.applyFitForMode();
         }

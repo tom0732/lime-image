@@ -20,7 +20,6 @@ import 'context_menu.dart';
 import 'image_canvas.dart';
 import 'panels.dart';
 import 'settings_page.dart';
-import 'theme.dart';
 import 'title_bar.dart';
 import 'widgets.dart';
 
@@ -45,6 +44,7 @@ class _ViewerPageState extends State<ViewerPage>
   Timer? _titleTimer;
   Timer? _cursorTimer;
   StreamSubscription<List<String>>? _openSub;
+  StreamSubscription<void>? _dragEndSub;
   final FocusNode _focus = FocusNode();
 
   @override
@@ -60,6 +60,9 @@ class _ViewerPageState extends State<ViewerPage>
       await windowManager.focus();
       await s.open(paths.first);
     });
+    _dragEndSub = PlatformOps.windowDragEndedEvents.listen((_) {
+      s.onWindowBoundsChanged();
+    });
   }
 
   @override
@@ -67,6 +70,7 @@ class _ViewerPageState extends State<ViewerPage>
     windowManager.removeListener(this);
     HardwareKeyboard.instance.removeHandler(_handleGlobalKey);
     _openSub?.cancel();
+    _dragEndSub?.cancel();
     _titleTimer?.cancel();
     _cursorTimer?.cancel();
     _focus.dispose();
@@ -75,18 +79,20 @@ class _ViewerPageState extends State<ViewerPage>
 
   // —— 窗口事件 ——
   @override
-  void onWindowMoved() => s.persistBounds();
+  void onWindowMoved() => s.onWindowBoundsChanged();
 
   @override
-  void onWindowResized() => s.persistBounds();
+  void onWindowResized() => s.onWindowBoundsChanged();
 
   @override
   void onWindowMaximize() {
+    s.syncMaximized(true);
     s.settingsService.update((c) => c.savedMaximized = true, notify: false);
   }
 
   @override
   void onWindowUnmaximize() {
+    s.syncMaximized(false);
     s.settingsService.update((c) => c.savedMaximized = false, notify: false);
   }
 
@@ -127,8 +133,7 @@ class _ViewerPageState extends State<ViewerPage>
       return true;
     }
     if (isEscape && _showSettings) {
-      setState(() => _showSettings = false);
-      _focus.requestFocus();
+      _setSettingsOpen(false);
       return true;
     }
 
@@ -266,30 +271,38 @@ class _ViewerPageState extends State<ViewerPage>
     return result;
   }
 
+  void _setSettingsOpen(bool open) {
+    if (_showSettings == open) return;
+    setState(() {
+      _showSettings = open;
+      if (open) _titleVisible = true;
+    });
+    s.setSettingsModalOpen(open);
+    if (!open) _focus.requestFocus();
+  }
+
   @override
   void openSettings() {
     if (!mounted) return;
-    setState(() {
-      _showSettings = true;
-      _titleVisible = true;
-    });
+    _setSettingsOpen(true);
   }
 
   @override
   void showHelp() async {
     _dialogOpen = true;
+    if (!_showSettings) s.setSettingsModalOpen(true);
     await showDialog(
       context: context,
       builder: (_) => HelpSheet(state: s),
     );
     _dialogOpen = false;
+    if (!_showSettings) s.setSettingsModalOpen(false);
   }
 
   // —— 构建 ——
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final bg = LimeTheme.canvasColor(s.settings.background, scheme);
     final hasImage = s.image != null;
 
     return Focus(
@@ -326,7 +339,6 @@ class _ViewerPageState extends State<ViewerPage>
                           child: ClipRect(
                             child: Stack(
                               children: [
-                                Positioned.fill(child: _background(bg)),
                                 Positioned.fill(child: _content()),
                                 if (s.loading)
                                   const Positioned(
@@ -433,13 +445,8 @@ class _ViewerPageState extends State<ViewerPage>
                                                     ),
                                                 child: SettingsPage(
                                                   state: s,
-                                                  onClose: () {
-                                                    setState(
-                                                      () =>
-                                                          _showSettings = false,
-                                                    );
-                                                    _focus.requestFocus();
-                                                  },
+                                                  onClose: () =>
+                                                      _setSettingsOpen(false),
                                                 ),
                                               ),
                                             ),
@@ -490,17 +497,6 @@ class _ViewerPageState extends State<ViewerPage>
       right: left ? null : m,
       child: StatusPanel(state: s),
     );
-  }
-
-  Widget _background(Color bg) {
-    if (s.settings.background == BackgroundStyle.checker) {
-      return CustomPaint(
-        painter: CheckerPainter(
-          Theme.of(context).colorScheme.brightness == Brightness.dark,
-        ),
-      );
-    }
-    return ColoredBox(color: bg);
   }
 
   Widget _content() {

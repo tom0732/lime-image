@@ -7,6 +7,11 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
+    if !CommandLine.arguments.contains("--batch") {
+      self.isOpaque = false
+      self.backgroundColor = .clear
+      self.hasShadow = false
+    }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 

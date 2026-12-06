@@ -532,6 +532,7 @@ const translations = <String, List<String>>{
   "中心缩放锁定": ["中心縮放鎖定", "Center zoom lock", "中央ズーム固定", "중앙 배율 고정"],
   "漫画模式": ["漫畫模式", "Comic mode", "漫画モード", "만화 모드"],
   "长图模式": ["長圖模式", "Long image mode", "縦長画像モード", "긴 이미지 모드"],
+  "原始尺寸": ["原始尺寸", "Original size", "元のサイズ", "원본 크기"],
   "名称": ["名稱", "Name", "名前", "이름"],
   "修改时间": ["修改時間", "Modification time", "更新日時", "수정 시간"],
   "无 EXIF / XMP 数据": [

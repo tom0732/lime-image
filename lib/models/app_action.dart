@@ -48,6 +48,7 @@ enum AppAction {
   mode6('双页模式', ActionGroup.mode, ['6']),
   mode7('漫画模式', ActionGroup.mode, ['7']),
   mode8('长图模式', ActionGroup.mode, ['8']),
+  mode9('原始尺寸', ActionGroup.mode, ['9']),
 
   sortNameAsc('按名称正序', ActionGroup.sort, ['n']),
   sortNameDesc('按名称逆序', ActionGroup.sort, ['shift+n']),

@@ -58,11 +58,30 @@ static void my_application_activate(GApplication* application) {
   fl_dart_project_set_dart_entrypoint_arguments(
       project, self->dart_entrypoint_arguments);
 
+  gboolean is_batch = FALSE;
+  if (self->dart_entrypoint_arguments != nullptr) {
+    for (gchar** arg = self->dart_entrypoint_arguments; *arg != nullptr;
+         ++arg) {
+      if (g_strcmp0(*arg, "--batch") == 0) {
+        is_batch = TRUE;
+        break;
+      }
+    }
+  }
+  if (!is_batch) {
+    GdkScreen* rgba_screen = gtk_widget_get_screen(GTK_WIDGET(window));
+    GdkVisual* visual = gdk_screen_get_rgba_visual(rgba_screen);
+    if (visual != nullptr) {
+      gtk_widget_set_visual(GTK_WIDGET(window), visual);
+      gtk_widget_set_app_paintable(GTK_WIDGET(window), TRUE);
+    }
+  }
+
   FlView* view = fl_view_new(project);
   GdkRGBA background_color;
   // Background defaults to black, override it here if necessary, e.g. #00000000
   // for transparent.
-  gdk_rgba_parse(&background_color, "#000000");
+  gdk_rgba_parse(&background_color, is_batch ? "#000000" : "#00000000");
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));

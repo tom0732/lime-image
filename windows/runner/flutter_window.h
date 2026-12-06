@@ -33,6 +33,25 @@ class FlutterWindow : public Win32Window {
   // Disabling lets single-key shortcuts reach the app while a CJK IME is on.
   void SetImeEnabled(bool enabled);
 
+  // 为主看图窗口幂等施加 DWM 透明合成、禁用 Win11 圆角与去除 1px 外边框。
+  void ApplyTransparentViewerStyle();
+
+  // 开启/关闭原生手状光标锁定，绕开 Flutter Windows 未映射 grabbing 的限制。
+  void SetGrabbingCursor(bool enabled);
+
+  // 原生无闪烁桌面拖窗（拖动期间保持手状光标，不经过 WM_NCLBUTTONDOWN）。
+  bool BeginWindowDrag();
+  void EndWindowDrag(bool release_capture);
+
+  bool IsGrabbingCursorActive() const {
+    return grabbing_cursor_ || window_dragging_;
+  }
+  void ApplyGrabbingCursor();
+
+  static LRESULT CALLBACK ResizeChildProc(HWND hwnd, UINT message,
+                                          WPARAM wparam, LPARAM lparam,
+                                          UINT_PTR id, DWORD_PTR reference);
+
   // The project to run.
   flutter::DartProject project_;
 
@@ -45,6 +64,14 @@ class FlutterWindow : public Win32Window {
   lime_bootstrap::WindowLaunchPlan launch_plan_;
   bool dart_channel_ready_ = false;
   std::vector<std::string> pending_files_;
+
+  HWND flutter_view_hwnd_ = nullptr;
+  HCURSOR hand_cursor_ = nullptr;
+  HCURSOR arrow_cursor_ = nullptr;
+  bool grabbing_cursor_ = false;
+  bool window_dragging_ = false;
+  POINT drag_start_cursor_ = {0, 0};
+  RECT drag_start_window_rect_ = {0, 0, 0, 0};
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

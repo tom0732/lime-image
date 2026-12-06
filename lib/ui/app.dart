@@ -56,7 +56,7 @@ class LimeApp extends StatelessWidget {
                   child: AnimatedBuilder(
                     animation: state,
                     builder: (context, _) => Material(
-                      color: Theme.of(context).scaffoldBackgroundColor,
+                      color: Colors.transparent,
                       child: ViewerPage(state: state),
                     ),
                   ),

@@ -1,6 +1,6 @@
 import '../l10n/strings.dart';
 
-/// 8 种查看方式
+/// 9 种查看方式
 enum ViewMode {
   autoFit('自动缩放', '1'),
   focusLock('焦点缩放锁定', '2'),
@@ -9,7 +9,8 @@ enum ViewMode {
   centerLock('中心缩放锁定', '5'),
   doublePage('双页模式', '6'),
   comic('漫画模式', '7'),
-  longStrip('长图模式', '8');
+  longStrip('长图模式', '8'),
+  originalSize('原始尺寸', '9');
 
   const ViewMode(this._label, this.hint);
   final String _label;

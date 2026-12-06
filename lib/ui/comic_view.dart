@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
+import 'package:window_manager/window_manager.dart';
 
+import '../core/platform_ops.dart';
 import '../core/smooth_scroll.dart';
 import '../models/enums.dart';
 import '../services/image_service.dart';
@@ -35,6 +39,8 @@ class _PageLayout {
   final double height;
 }
 
+enum _StripDragMode { none, panStrip, moveWindow }
+
 /// A virtual image: immutable page geometry + one unbounded scene transform.
 /// Only visible/preloaded pages have widgets and decoded images.
 class _StripCanvas extends StatefulWidget {
@@ -55,7 +61,12 @@ class _StripCanvasState extends State<_StripCanvas> {
   int _jumpTick = -1;
   int _fitTick = -1;
   int _reported = -1;
-  bool _dragging = false;
+  bool _pressingHand = false;
+  bool _nativeWindowDragging = false;
+  _StripDragMode _dragMode = _StripDragMode.none;
+  Offset _downLocal = Offset.zero;
+  Size _lastSyncedStripSize = Size.zero;
+  StreamSubscription<void>? _dragEndSub;
   Timer? _syncTimer;
   late final Ticker _ticker;
   Offset _remaining = Offset.zero;
@@ -68,6 +79,12 @@ class _StripCanvasState extends State<_StripCanvas> {
     s.stripWheelPan = _wheelPan;
     _jumpTick = s.comicJumpTick;
     _fitTick = s.stripFitTick;
+    _dragEndSub = PlatformOps.windowDragEndedEvents.listen((_) {
+      if (!mounted) return;
+      _nativeWindowDragging = false;
+      _dragMode = _StripDragMode.none;
+      if (_pressingHand) setState(() => _pressingHand = false);
+    });
   }
 
   void _stopMotion() {
@@ -110,6 +127,10 @@ class _StripCanvasState extends State<_StripCanvas> {
   void dispose() {
     _generation++;
     _syncTimer?.cancel();
+    _dragEndSub?.cancel();
+    if (_pressingHand) {
+      unawaited(PlatformOps.setGrabbingCursor(false));
+    }
     if (s.stripWheelPan == _wheelPan) s.stripWheelPan = null;
     _ticker.dispose();
     super.dispose();
@@ -336,6 +357,57 @@ class _StripCanvasState extends State<_StripCanvas> {
     DragButton.right => kSecondaryMouseButton,
   };
 
+  void _setPressingHand(bool value) {
+    if (_pressingHand != value) {
+      setState(() => _pressingHand = value);
+    }
+    unawaited(PlatformOps.setGrabbingCursor(value));
+  }
+
+  bool _canPanStripInside(Size viewportSize) {
+    if (_pages.isEmpty) return false;
+    final totalH = (_pages.last.top + _pages.last.height) * s.stripZoom;
+    final totalW = _baseWidth * s.stripZoom;
+    const eps = 0.5;
+    return totalW > viewportSize.width + eps ||
+        totalH > viewportSize.height + eps;
+  }
+
+  void _syncStripBoundsIfNeeded() {
+    if (_pages.isEmpty || _baseWidth <= 0) return;
+    final totalW = _baseWidth * s.stripZoom;
+    final totalH = (_pages.last.top + _pages.last.height) * s.stripZoom;
+    final target = Size(totalW, totalH);
+    if ((target.width - _lastSyncedStripSize.width).abs() < 1 &&
+        (target.height - _lastSyncedStripSize.height).abs() < 1) {
+      return;
+    }
+    _lastSyncedStripSize = target;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) s.syncStripContentSize(target);
+    });
+  }
+
+  Future<void> _startDesktopWindowDrag() async {
+    if (Platform.isWindows || PlatformOps.forceNativeWindowOpsForTest) {
+      final started = await PlatformOps.beginWindowDrag();
+      if (!started && mounted) {
+        _nativeWindowDragging = false;
+        _dragMode = _StripDragMode.none;
+        _setPressingHand(false);
+      }
+      return;
+    }
+    try {
+      await windowManager.startDragging();
+    } catch (_) {}
+    if (mounted) {
+      _nativeWindowDragging = false;
+      _dragMode = _StripDragMode.none;
+      _setPressingHand(false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(
@@ -379,6 +451,7 @@ class _StripCanvasState extends State<_StripCanvas> {
               _jumpTo(s.folder.index);
             }
             _reportCurrent(size);
+            _syncStripBoundsIfNeeded();
             final transform = s.stripTransform;
             final margin = size.height * (1 + s.settings.comicPreload);
             final first = _pageAt(transform.toScene(Offset(0, -margin)).dy);
@@ -408,32 +481,78 @@ class _StripCanvasState extends State<_StripCanvas> {
                 ),
               );
             }
-            return Listener(
-              behavior: HitTestBehavior.opaque,
-              onPointerDown: (e) {
-                _stopMotion();
-                _dragging = e.buttons & _panMask != 0;
-              },
-              onPointerMove: (e) {
-                if (_dragging) s.panStripBy(e.localDelta);
-              },
-              onPointerUp: (_) => _dragging = false,
-              onPointerCancel: (_) => _dragging = false,
-              onPointerPanZoomStart: (_) {
-                _stopMotion();
-                _gestureScale = 1;
-              },
-              onPointerPanZoomUpdate: _panZoom,
-              child: WheelInterceptor(
-                onWheel: (e) => s.handleStripWheel(e, focal: e.localPosition),
-                child: ClipRect(
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (_pages.isEmpty && paths.isNotEmpty)
-                        const Center(child: CircularProgressIndicator()),
-                      ...children,
-                    ],
+            final handCursor = Platform.isWindows
+                ? SystemMouseCursors.click
+                : SystemMouseCursors.grabbing;
+            final cursor = _pressingHand ? handCursor : MouseCursor.defer;
+            return MouseRegion(
+              cursor: cursor,
+              child: Listener(
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (e) {
+                  _stopMotion();
+                  final panBtn = s.settings.mouseFor(s.mode).panButton;
+                  final isPrimary = (e.buttons & kPrimaryMouseButton) != 0;
+                  final isPanBtn = (e.buttons & _panMask) != 0;
+                  if (!isPrimary && !isPanBtn) return;
+                  final altPressed = HardwareKeyboard.instance.isAltPressed;
+                  final canPan = _canPanStripInside(size);
+                  final canMoveWindow = !s.isFullscreen && !s.isMaximized;
+                  final wantMoveWindow =
+                      isPrimary &&
+                      canMoveWindow &&
+                      (altPressed || !canPan || panBtn != DragButton.left);
+                  _downLocal = e.localPosition;
+                  _nativeWindowDragging = false;
+                  if (wantMoveWindow) {
+                    _dragMode = _StripDragMode.moveWindow;
+                    _setPressingHand(true);
+                  } else if (isPanBtn) {
+                    _dragMode = _StripDragMode.panStrip;
+                    _setPressingHand(true);
+                  } else if (isPrimary) {
+                    _dragMode = _StripDragMode.none;
+                    _setPressingHand(true);
+                  }
+                },
+                onPointerMove: (e) {
+                  if (_dragMode == _StripDragMode.moveWindow) {
+                    if (_nativeWindowDragging) return;
+                    if ((e.localPosition - _downLocal).distance < 2.0) return;
+                    _nativeWindowDragging = true;
+                    unawaited(_startDesktopWindowDrag());
+                    return;
+                  }
+                  if (_dragMode == _StripDragMode.panStrip) {
+                    s.panStripBy(e.localDelta);
+                  }
+                },
+                onPointerUp: (_) {
+                  _dragMode = _StripDragMode.none;
+                  _nativeWindowDragging = false;
+                  if (_pressingHand) _setPressingHand(false);
+                },
+                onPointerCancel: (_) {
+                  if (_nativeWindowDragging) return;
+                  _dragMode = _StripDragMode.none;
+                  if (_pressingHand) _setPressingHand(false);
+                },
+                onPointerPanZoomStart: (_) {
+                  _stopMotion();
+                  _gestureScale = 1;
+                },
+                onPointerPanZoomUpdate: _panZoom,
+                child: WheelInterceptor(
+                  onWheel: (e) => s.handleStripWheel(e, focal: e.localPosition),
+                  child: ClipRect(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (_pages.isEmpty && paths.isNotEmpty)
+                          const Center(child: CircularProgressIndicator()),
+                        ...children,
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -526,13 +645,10 @@ class _PageImageState extends State<_PageImage> {
   Widget build(BuildContext context) {
     final image = _image;
     if (image == null || image.disposed) {
-      return ColoredBox(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        child: Center(
-          child: _error == null
-              ? const CircularProgressIndicator()
-              : const Icon(Icons.broken_image_outlined),
-        ),
+      return Center(
+        child: _error == null
+            ? const CircularProgressIndicator()
+            : const Icon(Icons.broken_image_outlined),
       );
     }
     final frame = widget.animated ? s.frameIndex : 0;

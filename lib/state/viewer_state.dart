@@ -8,11 +8,13 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+import 'package:screen_retriever/screen_retriever.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../core/platform_ops.dart';
 import '../core/strip_transform.dart';
 import '../core/utils.dart';
+import '../core/window_fit.dart';
 import '../models/app_action.dart';
 import '../models/enums.dart';
 import '../models/settings.dart';
@@ -96,12 +98,28 @@ class ViewerState extends ChangeNotifier {
   bool showStatusPanel = false;
   bool closing = false;
   bool isFullscreen = false;
+  bool isMaximized = false;
   bool alwaysOnTop = false;
   bool get markedOnly => folder.markedOnly;
   bool get flatMode => folder.flat;
   bool interacting = false; // 交互中（降低插值质量）
   Timer? _interactTimer;
   Timer? _qualityTimer;
+
+  // —— 窗口自适应贴合状态 ——
+  Rect? _workArea;
+  Rect? _windowBounds;
+  bool _settingsModalOpen = false;
+  bool _overlayExpanded = false;
+  Rect? _boundsBeforeOverlay;
+  Rect? _pendingWindowBounds;
+  bool _applyingWindowBounds = false;
+  DateTime? _programmaticResizeUntil;
+  bool _needsWindowFitOnMetrics = false;
+
+  bool get overlayModalOpen => _settingsModalOpen || showGrid;
+  Rect? get workArea => _workArea;
+  Rect? get windowBounds => _windowBounds;
 
   // 幻灯片
   Timer? _slideshowTimer;
@@ -221,7 +239,11 @@ class ViewerState extends ChangeNotifier {
   // 加载
   // ---------------------------------------------------------------------------
   int get targetDecodeWidth {
-    final vw = math.max(viewport.width, 640) * devicePixelRatio;
+    if (mode == ViewMode.originalSize) {
+      return settings.maxDecodeDimension;
+    }
+    final baseW = math.max(viewport.width, _workArea?.width ?? 640.0);
+    final vw = math.max(baseW, 640.0) * math.max(1.0, devicePixelRatio);
     return (vw * 1.25).round().clamp(256, settings.maxDecodeDimension);
   }
 
@@ -425,42 +447,139 @@ class ViewerState extends ChangeNotifier {
   /// 当前实际显示倍率（滚动模式用 stripZoom，其余用 tr.scale）
   double get effectiveScale => mode.isScrollMode ? stripZoom : tr.scale;
 
+  /// 物理像素 1:1 对应的逻辑缩放倍率（高分屏下避免放大模糊）。
+  double get originalPixelScale =>
+      (1.0 / math.max(1.0, devicePixelRatio)).clamp(
+        settings.minZoom,
+        settings.maxZoom,
+      );
+
+  /// 相对物理像素 1:1 的显示百分比（物理 1:1 准确显示为 100%）。
+  int get displayZoomPercent =>
+      (tr.scale * math.max(1.0, devicePixelRatio) * 100).round();
+
+  /// 当前内容缩放后是否超出视口，决定左键拖动走「图内平移」还是「桌面拖窗」。
+  bool get canPanImageInside {
+    final c = contentSize;
+    if (c.isEmpty || viewport.isEmpty) return false;
+    const eps = 0.5;
+    return c.width * tr.scale > viewport.width + eps ||
+        c.height * tr.scale > viewport.height + eps;
+  }
+
+  double get _topChromeHeight =>
+      settings.titleBarAutoHide ? 0.0 : settings.titleBarHeight;
+
+  double get _bottomChromeHeight =>
+      (showFilmstrip && folder.count > 0 && !_settingsModalOpen)
+      ? settings.filmstripHeight
+      : 0.0;
+
+  double get _chromeHeight => _topChromeHeight + _bottomChromeHeight;
+
+  bool get _canAutoFitWindow =>
+      !closing &&
+      !isFullscreen &&
+      !isMaximized &&
+      !overlayModalOpen &&
+      _workArea != null &&
+      _windowBounds != null;
+
+  bool get _isProgrammaticResizeActive =>
+      _applyingWindowBounds ||
+      _pendingWindowBounds != null ||
+      (_programmaticResizeUntil != null &&
+          DateTime.now().isBefore(_programmaticResizeUntil!));
+
+  double _minFitScaleForCurrentContext() {
+    final c = contentSize;
+    if (c.isEmpty) return settings.minZoom;
+    if (_canAutoFitWindow) {
+      return WindowFit.computeMinFitScale(
+        contentSize: c,
+        workArea: _workArea!,
+        chromeHeight: _chromeHeight,
+      );
+    }
+    if (viewport.isEmpty) return settings.minZoom;
+    return WindowFit.computeMinFitScale(
+      contentSize: c,
+      workArea: Rect.fromLTWH(0, 0, viewport.width, viewport.height),
+      chromeHeight: 0,
+    );
+  }
+
   double fitScale(ViewMode m) {
     final c = contentSize;
-    if (c.isEmpty || viewport.isEmpty) return 1;
+    if (c.isEmpty || viewport.isEmpty) return originalPixelScale;
+    final minFit = _minFitScaleForCurrentContext();
+    final effMin = math.max(settings.minZoom, minFit);
+    final effMax = math.max(settings.maxZoom, effMin);
+    final orig = originalPixelScale;
     final sw = viewport.width / c.width; // 宽度填满
     final sh = viewport.height / c.height; // 高度填满
     final contain = math.min(sw, sh); // 完整显示
     double s;
-    // “填满”模式（1/2/3/7/8）必须真的填满窗口，小图也要放大，
-    // 不受“不放大小图”限制；锁定 / 双页模式尊重该设置。
-    var fill = false;
     switch (m) {
+      case ViewMode.originalSize:
+        s = orig;
       case ViewMode.fitWidth:
       case ViewMode.comic:
       case ViewMode.longStrip:
-        s = sw;
-        fill = true;
+        s = settings.upscaleSmallImages ? sw : math.min(sw, orig);
       case ViewMode.fitHeight:
-        s = sh;
-        fill = true;
+        s = settings.upscaleSmallImages ? sh : math.min(sh, orig);
       case ViewMode.autoFit:
-        // 横图以窗口宽为基准、竖图以窗口高为基准（小图也拉大到填满）；
-        // 但若基准边缩放后另一边会溢出（例如 4:3 照片放进 16:9 全屏，
-        // 或任意图片放进比例相反的小窗），就退到 contain，保证整图不被裁掉。
-        s = math.min(c.width >= c.height ? sw : sh, contain);
-        fill = true;
       case ViewMode.doublePage:
       case ViewMode.focusLock:
       case ViewMode.centerLock:
-        s = contain;
+        s = settings.upscaleSmallImages ? contain : math.min(contain, orig);
     }
-    if (!fill && !settings.upscaleSmallImages && s > 1) s = 1;
-    return s.clamp(settings.minZoom, settings.maxZoom);
+    return s.clamp(effMin, effMax);
   }
 
-  void applyFitForMode() {
-    if (image == null || viewport.isEmpty) return;
+  void applyFitForMode({bool allowWindowResize = true}) {
+    if (image == null) return;
+    if (allowWindowResize && _canAutoFitWindow && !mode.isScrollMode) {
+      final plan = WindowFit.computeForMode(
+        mode: mode,
+        contentSize: contentSize,
+        currentBounds: _windowBounds!,
+        workArea: _workArea!,
+        devicePixelRatio: devicePixelRatio,
+        minZoom: settings.minZoom,
+        maxZoom: settings.maxZoom,
+        upscaleSmallImages: settings.upscaleSmallImages,
+        readingDirection: settings.readingDirection,
+        chromeHeight: _chromeHeight,
+        lockedScale: _lockedScale,
+        lockedAnchor: mode == ViewMode.focusLock ? _lockedAnchor : null,
+        centerSmallImages: settings.centerSmallImages,
+      );
+      tr.scale = plan.scale;
+      tr.offset = plan.offset;
+      if (mode == ViewMode.focusLock) {
+        _lockedScale = plan.scale;
+        _lockedAnchor ??= const Offset(0.5, 0.5);
+      } else if (mode == ViewMode.centerLock) {
+        _lockedScale = plan.scale;
+      }
+      _scheduleWindowBounds(plan.windowBounds);
+      _bump();
+      notifyListeners();
+      return;
+    }
+
+    if (allowWindowResize &&
+        !mode.isScrollMode &&
+        !isFullscreen &&
+        !isMaximized &&
+        !overlayModalOpen &&
+        (_workArea == null || _windowBounds == null)) {
+      _needsWindowFitOnMetrics = true;
+    }
+
+    if (viewport.isEmpty) return;
     switch (mode) {
       case ViewMode.focusLock:
         if (_lockedScale == null || _lockedAnchor == null) {
@@ -517,10 +636,9 @@ class ViewerState extends ChangeNotifier {
   /// 还原锁定的画面。anchor 为空时用记下的锚点，默认图片中心。
   void _applyLockedView({Offset? anchor}) {
     final c = contentSize;
-    tr.scale = (_lockedScale ?? fitScale(mode)).clamp(
-      settings.minZoom,
-      settings.maxZoom,
-    );
+    final effMin = math.max(settings.minZoom, _minFitScaleForCurrentContext());
+    final effMax = math.max(settings.maxZoom, effMin);
+    tr.scale = (_lockedScale ?? fitScale(mode)).clamp(effMin, effMax);
     if (c.isEmpty || viewport.isEmpty) return;
     final a = anchor ?? _lockedAnchor ?? const Offset(0.5, 0.5);
     tr.offset =
@@ -545,7 +663,41 @@ class ViewerState extends ChangeNotifier {
   }
 
   void zoomAt(Offset focal, double factor, {bool notify = true}) {
-    final ns = (tr.scale * factor).clamp(settings.minZoom, settings.maxZoom);
+    final c = contentSize;
+    if (c.isEmpty) return;
+    final targetScale = tr.scale * factor;
+
+    if (_canAutoFitWindow && !mode.isScrollMode) {
+      final plan = WindowFit.computeForZoom(
+        contentSize: c,
+        currentBounds: _windowBounds!,
+        workArea: _workArea!,
+        oldScale: tr.scale,
+        oldOffset: tr.offset,
+        focal: focal,
+        targetScale: targetScale,
+        minZoom: settings.minZoom,
+        maxZoom: settings.maxZoom,
+        topReserved: _topChromeHeight,
+        bottomReserved: _bottomChromeHeight,
+        centerSmallImages: settings.centerSmallImages,
+      );
+      if ((plan.scale - tr.scale).abs() < 1e-9 &&
+          (plan.offset - tr.offset).distance < 1e-6) {
+        return;
+      }
+      tr.scale = plan.scale;
+      tr.offset = plan.offset;
+      _rememberLock();
+      markInteracting();
+      _scheduleWindowBounds(plan.windowBounds);
+      if (notify) _bump();
+      return;
+    }
+
+    final effMin = math.max(settings.minZoom, _minFitScaleForCurrentContext());
+    final effMax = math.max(settings.maxZoom, effMin);
+    final ns = targetScale.clamp(effMin, effMax);
     if (ns == tr.scale) return;
     tr.offset = focal - (focal - tr.offset) * (ns / tr.scale);
     tr.scale = ns;
@@ -660,12 +812,194 @@ class ViewerState extends ChangeNotifier {
   }
 
   void setViewport(Size size, double dpr) {
-    final changed = size != viewport;
+    final dprChanged = (dpr - devicePixelRatio).abs() > 1e-6;
+    final changed = size != viewport || dprChanged;
     viewport = size;
     devicePixelRatio = dpr;
-    if (changed && image != null) {
+    if (!changed || image == null) return;
+    if (_isProgrammaticResizeActive && !dprChanged) {
+      if (!mode.isScrollMode) {
+        clampOffset();
+        _bump();
+      }
+      return;
+    }
+    // 用户手动拖拽窗口边框或 DPI 变化时，按新视口重新适配，不强行弹回窗口大小。
+    applyFitForMode(allowWindowResize: false);
+  }
+
+  /// 滚动模式（漫画 / 长图）在条带总内容尺寸就绪或缩放时，按内容贴合窗口。
+  void syncStripContentSize(Size stripContentSize) {
+    if (!_canAutoFitWindow || !mode.isScrollMode || stripContentSize.isEmpty) {
+      return;
+    }
+    final target = WindowFit.computeBoundsForStrip(
+      stripContentSize: stripContentSize,
+      currentBounds: _windowBounds!,
+      workArea: _workArea!,
+      chromeHeight: _chromeHeight,
+    );
+    _scheduleWindowBounds(target);
+  }
+
+  /// 同步内嵌设置面板的打开状态，小图窗口自动临时扩展至可读尺寸，关闭后还原贴合。
+  void setSettingsModalOpen(bool open) {
+    if (_settingsModalOpen == open) return;
+    _settingsModalOpen = open;
+    _syncOverlayWindowSize();
+  }
+
+  void _syncOverlayWindowSize() {
+    if (closing || isFullscreen || isMaximized) return;
+    if (overlayModalOpen) {
+      if (_overlayExpanded) return;
+      final cur = _windowBounds;
+      final area = _workArea;
+      if (cur == null || area == null) return;
+      if (cur.width < kMinOverlayWindowSize.width - 1 ||
+          cur.height < kMinOverlayWindowSize.height - 1) {
+        _boundsBeforeOverlay = cur;
+        _overlayExpanded = true;
+        final expanded = WindowFit.computeOverlayExpandedBounds(
+          currentBounds: cur,
+          workArea: area,
+        );
+        _scheduleWindowBounds(expanded);
+      }
+      return;
+    }
+    final wasExpanded = _overlayExpanded;
+    final prev = _boundsBeforeOverlay;
+    _overlayExpanded = false;
+    _boundsBeforeOverlay = null;
+    if (image != null) {
+      applyFitForMode();
+    } else if (wasExpanded && prev != null) {
+      _scheduleWindowBounds(prev);
+    }
+  }
+
+  /// 刷新当前窗口矩形与所在显示器可用工作区。
+  Future<void> refreshWindowMetrics({bool fitIfReady = false}) async {
+    if (closing) return;
+    try {
+      final full = await windowManager.isFullScreen();
+      final max = await windowManager.isMaximized();
+      isFullscreen = full;
+      isMaximized = max;
+      final bounds = await windowManager.getBounds();
+      if (!full && !max && !bounds.isEmpty) {
+        _windowBounds = bounds;
+      }
+      final area = await _queryWorkAreaFor(bounds);
+      if (area != null && !area.isEmpty) {
+        _workArea = area;
+      }
+    } catch (_) {
+      return;
+    }
+    final shouldFit = fitIfReady || _needsWindowFitOnMetrics;
+    _needsWindowFitOnMetrics = false;
+    if (shouldFit && image != null && _canAutoFitWindow && !mode.isScrollMode) {
       applyFitForMode();
     }
+  }
+
+  Future<Rect?> _queryWorkAreaFor(Rect bounds) async {
+    try {
+      final displays = await ScreenRetriever.instance.getAllDisplays();
+      if (displays.isNotEmpty) {
+        final center = bounds.center;
+        Display? best;
+        var bestDist = double.infinity;
+        for (final d in displays) {
+          final pos = d.visiblePosition ?? Offset.zero;
+          final size = d.visibleSize ?? d.size;
+          final rect = Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height);
+          if (rect.contains(center)) return rect;
+          final dist = (rect.center - center).distance;
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = d;
+          }
+        }
+        if (best != null) {
+          final pos = best.visiblePosition ?? Offset.zero;
+          final size = best.visibleSize ?? best.size;
+          return Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height);
+        }
+      }
+      final primary = await ScreenRetriever.instance.getPrimaryDisplay();
+      final pos = primary.visiblePosition ?? Offset.zero;
+      final size = primary.visibleSize ?? primary.size;
+      return Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 窗口被用户手动移动或缩放时刷新缓存的边界与显示器工作区。
+  Future<void> onWindowBoundsChanged() async {
+    if (_isProgrammaticResizeActive) return;
+    await refreshWindowMetrics();
+    await persistBounds();
+  }
+
+  void syncMaximized(bool maximized) {
+    if (isMaximized == maximized) return;
+    isMaximized = maximized;
+    if (!maximized) {
+      unawaited(refreshWindowMetrics());
+    }
+  }
+
+  void _scheduleWindowBounds(Rect target) {
+    final prev = _windowBounds;
+    if (prev != null &&
+        (prev.left - target.left).abs() < 0.5 &&
+        (prev.top - target.top).abs() < 0.5 &&
+        (prev.width - target.width).abs() < 0.5 &&
+        (prev.height - target.height).abs() < 0.5) {
+      return;
+    }
+    _windowBounds = target;
+    _pendingWindowBounds = target;
+    _programmaticResizeUntil = DateTime.now().add(
+      const Duration(milliseconds: 450),
+    );
+    if (!_applyingWindowBounds) {
+      unawaited(_drainWindowBoundsQueue());
+    }
+  }
+
+  Future<void> _drainWindowBoundsQueue() async {
+    if (_applyingWindowBounds) return;
+    _applyingWindowBounds = true;
+    try {
+      while (_pendingWindowBounds != null && !closing) {
+        final target = _pendingWindowBounds!;
+        _pendingWindowBounds = null;
+        _programmaticResizeUntil = DateTime.now().add(
+          const Duration(milliseconds: 450),
+        );
+        try {
+          await windowManager.setBounds(target);
+        } catch (_) {
+          break;
+        }
+      }
+    } finally {
+      _applyingWindowBounds = false;
+      _programmaticResizeUntil = DateTime.now().add(
+        const Duration(milliseconds: 250),
+      );
+    }
+  }
+
+  @visibleForTesting
+  void setWindowMetricsForTest({Rect? workArea, Rect? windowBounds}) {
+    _workArea = workArea;
+    _windowBounds = windowBounds;
   }
 
   // ---------------------------------------------------------------------------
@@ -692,6 +1026,9 @@ class ViewerState extends ChangeNotifier {
       await reload();
     } else {
       applyFitForMode();
+      if (m == ViewMode.originalSize) {
+        unawaited(_maybeUpgradeQuality());
+      }
     }
     if (m == ViewMode.comic) {
       comicJumpTick++;
@@ -949,6 +1286,7 @@ class ViewerState extends ChangeNotifier {
     } else {
       await windowManager.setFullScreen(false);
       await _ensureWindowControlsEnabled();
+      await PlatformOps.applyTransparentViewerStyle();
       if (_maximizedBeforeFullscreen) {
         await Future<void>.delayed(const Duration(milliseconds: 60));
         await windowManager.maximize();
@@ -956,6 +1294,9 @@ class ViewerState extends ChangeNotifier {
       _maximizedBeforeFullscreen = false;
     }
     isFullscreen = on;
+    if (!on) {
+      unawaited(refreshWindowMetrics());
+    }
     notifyListeners();
   }
 
@@ -966,6 +1307,10 @@ class ViewerState extends ChangeNotifier {
   void syncFullscreen(bool on) {
     if (isFullscreen == on) return;
     isFullscreen = on;
+    if (!on) {
+      unawaited(PlatformOps.applyTransparentViewerStyle());
+      unawaited(refreshWindowMetrics());
+    }
     notifyListeners();
   }
 
@@ -1011,18 +1356,11 @@ class ViewerState extends ChangeNotifier {
   }
 
   Future<void> fitWindowToImage() async {
-    final img = image;
-    if (img == null) return;
-    final display = await windowManager.getBounds();
-    var w = img.displayWidth.toDouble();
-    var h = img.displayHeight.toDouble();
-    const maxW = 2400.0, maxH = 1500.0;
-    final k = math.min(1.0, math.min(maxW / w, maxH / h));
-    w *= k;
-    h *= k;
-    await windowManager.setBounds(
-      Rect.fromLTWH(display.left, display.top, w, h + settings.titleBarHeight),
-    );
+    if (image == null) return;
+    await refreshWindowMetrics();
+    if (!isFullscreen && !isMaximized) {
+      applyFitForMode(allowWindowResize: true);
+    }
     showToast(lt("窗口适应图片"));
   }
 
@@ -1108,21 +1446,21 @@ class ViewerState extends ChangeNotifier {
           setStripZoom(stripZoom * settings.zoomStep);
         } else {
           zoomBy(settings.zoomStep);
-          showToast('${(tr.scale * 100).round()}%');
+          showToast('$displayZoomPercent%');
         }
       case AppAction.zoomOut:
         if (mode.isScrollMode) {
           setStripZoom(stripZoom / settings.zoomStep);
         } else {
           zoomBy(1 / settings.zoomStep);
-          showToast('${(tr.scale * 100).round()}%');
+          showToast('$displayZoomPercent%');
         }
       case AppAction.zoomOriginal:
         if (mode.isScrollMode) {
           resetStripView();
         } else {
-          setZoom(1);
-          showToast('100%');
+          setZoom(originalPixelScale);
+          showToast('$displayZoomPercent%');
         }
       case AppAction.zoomFit:
         if (mode.isScrollMode) {
@@ -1160,6 +1498,8 @@ class ViewerState extends ChangeNotifier {
         await setMode(ViewMode.comic);
       case AppAction.mode8:
         await setMode(ViewMode.longStrip);
+      case AppAction.mode9:
+        await setMode(ViewMode.originalSize);
 
       case AppAction.sortNameAsc:
         _sort(SortField.name, true);
@@ -1300,6 +1640,7 @@ class ViewerState extends ChangeNotifier {
       case AppAction.closeWindow:
         if (showGrid) {
           showGrid = false;
+          _syncOverlayWindowSize();
           notifyListeners();
         } else if (isFullscreen) {
           await setFullscreen(false);
@@ -1318,12 +1659,14 @@ class ViewerState extends ChangeNotifier {
       case AppAction.toggleFilmstrip:
         showFilmstrip = !showFilmstrip;
         settingsService.update((s) => s.showFilmstrip = showFilmstrip);
+        if (image != null) applyFitForMode();
       case AppAction.toggleStatusPanel:
         showStatusPanel = !showStatusPanel;
         _loadExif();
         settingsService.update((s) => s.showStatusPanel = showStatusPanel);
       case AppAction.toggleGrid:
         showGrid = !showGrid;
+        _syncOverlayWindowSize();
         notifyListeners();
       case AppAction.toggleSlideshow:
         toggleSlideshow();

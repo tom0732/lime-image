@@ -89,6 +89,7 @@ Future<void> main(List<String> args) async {
     }
     // 注意：必须在「未最大化」的状态下进全屏，否则 Windows 上尺寸不生效
     if (cfg.startFullscreen) await windowManager.setFullScreen(true);
+    await PlatformOps.applyTransparentViewerStyle();
     await windowManager.show();
     await windowManager.focus();
   });
@@ -144,9 +145,11 @@ Future<void> main(List<String> args) async {
     images.warmUp();
     settingsService.startWatchingExternalChanges();
     await _applyDeferredWindowOptions(cfg);
+    await PlatformOps.applyTransparentViewerStyle();
     if (savedBounds != null && !bootstrap.initialBoundsApplied) {
       await _ensureOnScreen(savedBounds);
     }
+    await state.refreshWindowMetrics(fitIfReady: true);
     _mark('deferred window setup done');
   });
 }

@@ -34,7 +34,10 @@ class Win32Window {
   // consistent size this function will scale the inputted width and height as
   // as appropriate for the default monitor. The window is invisible until
   // |Show| is called. Returns true if the window was created successfully.
-  bool Create(const std::wstring& title, const Point& origin, const Size& size);
+  bool Create(const std::wstring& title,
+              const Point& origin,
+              const Size& size,
+              bool transparent_background = false);
 
   // 直接按物理像素坐标与初始背景色创建窗口，避免冷启动时先按默认尺寸建窗再 resize 闪跳。
   bool CreatePhysical(const std::wstring& title,
@@ -42,7 +45,8 @@ class Win32Window {
                       int y,
                       int width,
                       int height,
-                      COLORREF background_color);
+                      COLORREF background_color,
+                      bool transparent_background = false);
 
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
@@ -108,6 +112,9 @@ class Win32Window {
 
   // 背景画刷，用于 WM_ERASEBKGND 消除首帧前的白屏闪光。
   HBRUSH background_brush_ = nullptr;
+
+  // 为 true 时不绘制实色背景，配合 DWM 扩展客户区实现纯透明看图窗口。
+  bool transparent_background_ = false;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

@@ -122,8 +122,10 @@ Win32Window::~Win32Window() {
 
 bool Win32Window::Create(const std::wstring& title,
                          const Point& origin,
-                         const Size& size) {
+                         const Size& size,
+                         bool transparent_background) {
   Destroy();
+  transparent_background_ = transparent_background;
 
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
@@ -154,10 +156,14 @@ bool Win32Window::CreatePhysical(const std::wstring& title,
                                  int y,
                                  int width,
                                  int height,
-                                 COLORREF background_color) {
+                                 COLORREF background_color,
+                                 bool transparent_background) {
   Destroy();
+  transparent_background_ = transparent_background;
 
-  background_brush_ = ::CreateSolidBrush(background_color);
+  if (!transparent_background_) {
+    background_brush_ = ::CreateSolidBrush(background_color);
+  }
   const wchar_t* window_class =
       WindowClassRegistrar::GetInstance()->GetWindowClass();
 
@@ -242,6 +248,9 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
 
     case WM_ERASEBKGND:
+      if (transparent_background_) {
+        return 1;
+      }
       if (background_brush_ != nullptr) {
         RECT rect;
         ::GetClientRect(hwnd, &rect);
@@ -269,6 +278,7 @@ void Win32Window::Destroy() {
     ::DeleteObject(background_brush_);
     background_brush_ = nullptr;
   }
+  transparent_background_ = false;
   if (g_active_window_count == 0) {
     WindowClassRegistrar::GetInstance()->UnregisterWindowClass();
   }
