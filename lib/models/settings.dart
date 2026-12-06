@@ -123,7 +123,6 @@ class Settings {
   double statusPanelOpacity = 0.82;
   bool showFilmstrip = false;
   bool contextMenuIcons = false; // 右键菜单是否显示图标
-  bool showSideNavButtons = true; // 鼠标靠近图片两侧中部显示翻页箭头
   double filmstripHeight = 96;
   bool autoHideCursorInFullscreen = true;
 
@@ -325,7 +324,6 @@ class Settings {
     'statusPanelOpacity': statusPanelOpacity,
     'showFilmstrip': showFilmstrip,
     'contextMenuIcons': contextMenuIcons,
-    'showSideNavButtons': showSideNavButtons,
     'filmstripHeight': filmstripHeight,
     'autoHideCursorInFullscreen': autoHideCursorInFullscreen,
     'defaultViewMode': defaultViewMode.name,
@@ -441,7 +439,6 @@ class Settings {
     s.statusPanelOpacity = d('statusPanelOpacity') ?? s.statusPanelOpacity;
     s.showFilmstrip = b('showFilmstrip', s.showFilmstrip);
     s.contextMenuIcons = b('contextMenuIcons', s.contextMenuIcons);
-    s.showSideNavButtons = b('showSideNavButtons', s.showSideNavButtons);
     s.filmstripHeight = d('filmstripHeight') ?? s.filmstripHeight;
     s.autoHideCursorInFullscreen = b(
       'autoHideCursorInFullscreen',

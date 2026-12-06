@@ -408,11 +408,6 @@ class _SettingsPageState extends State<SettingsPage> {
       cfg.contextMenuIcons,
       (v) => _set(() => cfg.contextMenuIcons = v),
     ),
-    _switch(
-      lt("鼠标靠近两侧显示翻页箭头"),
-      cfg.showSideNavButtons,
-      (v) => _set(() => cfg.showSideNavButtons = v),
-    ),
   ];
 
   List<Widget> _viewSection() => [

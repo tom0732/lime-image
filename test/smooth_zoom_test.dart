@@ -3,7 +3,6 @@ import 'dart:ui';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:limeimage/core/smooth_zoom.dart';
 import 'package:limeimage/core/window_fit.dart';
-import 'package:limeimage/ui/side_nav_buttons.dart';
 
 void main() {
   group('wheelZoomNotches & wheelZoomFactor', () {
@@ -127,53 +126,5 @@ void main() {
       expect(expanded.right, lessThanOrEqualTo(workArea.right));
       expect(expanded.bottom, lessThanOrEqualTo(workArea.bottom));
     });
-  });
-
-  group('computeSideNavHit', () {
-    test('detects independent middle-left and middle-right zones only', () {
-      const vp = Size(1000, 600);
-      expect(computeSideNavHit(const Offset(40, 300), vp), (
-        left: true,
-        right: false,
-      ));
-      expect(computeSideNavHit(const Offset(960, 300), vp), (
-        left: false,
-        right: true,
-      ));
-      // 画面中央不触发
-      expect(computeSideNavHit(const Offset(500, 300), vp), (
-        left: false,
-        right: false,
-      ));
-      // 左上角与右下角（超出中部垂直高度）不触发
-      expect(computeSideNavHit(const Offset(40, 40), vp), (
-        left: false,
-        right: false,
-      ));
-      expect(computeSideNavHit(const Offset(960, 570), vp), (
-        left: false,
-        right: false,
-      ));
-      // 越界不触发
-      expect(computeSideNavHit(const Offset(-5, 300), vp), (
-        left: false,
-        right: false,
-      ));
-    });
-
-    test(
-      'keeps left and right zones mutually exclusive on narrow viewport',
-      () {
-        const narrow = Size(100, 300);
-        expect(computeSideNavHit(const Offset(25, 150), narrow), (
-          left: true,
-          right: false,
-        ));
-        expect(computeSideNavHit(const Offset(75, 150), narrow), (
-          left: false,
-          right: true,
-        ));
-      },
-    );
   });
 }
