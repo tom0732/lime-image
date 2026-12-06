@@ -408,6 +408,11 @@ class _SettingsPageState extends State<SettingsPage> {
       cfg.contextMenuIcons,
       (v) => _set(() => cfg.contextMenuIcons = v),
     ),
+    _switch(
+      lt("鼠标靠近两侧显示翻页箭头"),
+      cfg.showSideNavButtons,
+      (v) => _set(() => cfg.showSideNavButtons = v),
+    ),
   ];
 
   List<Widget> _viewSection() => [
@@ -456,6 +461,17 @@ class _SettingsPageState extends State<SettingsPage> {
       (v) => _set(() => cfg.maxZoom = v),
       digits: 0,
     ),
+    _switch(lt("平滑缩放"), cfg.smoothZoom, (v) => _set(() => cfg.smoothZoom = v)),
+    if (cfg.smoothZoom)
+      _slider(
+        lt("缩放平滑时长"),
+        cfg.zoomAnimMs.toDouble(),
+        40,
+        300,
+        (v) => _set(() => cfg.zoomAnimMs = v.round()),
+        unit: 'ms',
+        digits: 0,
+      ),
     _switch(
       lt("放大小于窗口的图片"),
       cfg.upscaleSmallImages,

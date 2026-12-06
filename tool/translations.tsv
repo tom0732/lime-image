@@ -492,3 +492,6 @@ ffmpeg 没有 AV1 编码器|ffmpeg has no AV1 encoder|ffmpeg に AV1 エンコ�
 1M = 1024 × 1024 像素|1M = 1024 × 1024 pixels|1M = 1024 × 1024 ピクセル|1M = 1024 × 1024 픽셀
 缩放后居中裁掉多余的边，不变形|Trims the excess around the center after scaling, no distortion|縮小後に中央基準で余りを切り取り、歪みなし|축소 후 가운데 기준으로 남는 가장자리를 잘라 왜곡 없음
 尺寸小于对齐倍数|Smaller than the alignment multiple|整列倍数より小さいサイズ|정렬 배수보다 작은 크기
+鼠标靠近两侧显示翻页箭头|Show side navigation arrows on hover|ホバー時に左右の切替矢印を表示|마우스를 양쪽에 올리면 전환 화살표 표시
+平滑缩放|Smooth zoom|スムーズズーム|부드러운 확대/축소
+缩放平滑时长|Smooth zoom duration|スムーズズーム時間|부드러운 확대/축소 시간

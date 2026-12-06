@@ -123,6 +123,7 @@ class Settings {
   double statusPanelOpacity = 0.82;
   bool showFilmstrip = false;
   bool contextMenuIcons = false; // 右键菜单是否显示图标
+  bool showSideNavButtons = true; // 鼠标靠近图片两侧中部显示翻页箭头
   double filmstripHeight = 96;
   bool autoHideCursorInFullscreen = true;
 
@@ -133,6 +134,7 @@ class Settings {
   double zoomStep = 1.15;
   double minZoom = 0.05;
   double maxZoom = 32;
+  bool smoothZoom = true;
   int zoomAnimMs = 120;
   bool panInertia = true;
   double inertiaFriction = 0.0000135;
@@ -323,6 +325,7 @@ class Settings {
     'statusPanelOpacity': statusPanelOpacity,
     'showFilmstrip': showFilmstrip,
     'contextMenuIcons': contextMenuIcons,
+    'showSideNavButtons': showSideNavButtons,
     'filmstripHeight': filmstripHeight,
     'autoHideCursorInFullscreen': autoHideCursorInFullscreen,
     'defaultViewMode': defaultViewMode.name,
@@ -331,6 +334,7 @@ class Settings {
     'zoomStep': zoomStep,
     'minZoom': minZoom,
     'maxZoom': maxZoom,
+    'smoothZoom': smoothZoom,
     'zoomAnimMs': zoomAnimMs,
     'panInertia': panInertia,
     'inertiaFriction': inertiaFriction,
@@ -437,6 +441,7 @@ class Settings {
     s.statusPanelOpacity = d('statusPanelOpacity') ?? s.statusPanelOpacity;
     s.showFilmstrip = b('showFilmstrip', s.showFilmstrip);
     s.contextMenuIcons = b('contextMenuIcons', s.contextMenuIcons);
+    s.showSideNavButtons = b('showSideNavButtons', s.showSideNavButtons);
     s.filmstripHeight = d('filmstripHeight') ?? s.filmstripHeight;
     s.autoHideCursorInFullscreen = b(
       'autoHideCursorInFullscreen',
@@ -456,6 +461,7 @@ class Settings {
     s.zoomStep = d('zoomStep') ?? s.zoomStep;
     s.minZoom = d('minZoom') ?? s.minZoom;
     s.maxZoom = d('maxZoom') ?? s.maxZoom;
+    s.smoothZoom = b('smoothZoom', s.smoothZoom);
     s.zoomAnimMs = i('zoomAnimMs', s.zoomAnimMs);
     s.panInertia = b('panInertia', s.panInertia);
     s.inertiaFriction = d('inertiaFriction') ?? s.inertiaFriction;

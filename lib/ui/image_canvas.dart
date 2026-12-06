@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../core/platform_ops.dart';
+import '../core/smooth_zoom.dart';
 import '../core/utils.dart';
 import '../models/enums.dart';
 import '../services/image_service.dart';
@@ -188,6 +189,11 @@ class _ImageCanvasState extends State<ImageCanvas>
   Offset _wheelRemain = Offset.zero;
   Duration _lastWheelTick = Duration.zero;
 
+  // 滚轮 / 键盘缩放的平滑动画：对数空间指数逼近目标倍率
+  final SmoothZoomEngine _smoothZoom = SmoothZoomEngine();
+  Ticker? _zoomTicker;
+  Duration _lastZoomTick = Duration.zero;
+
   late final AnimationController _enter = AnimationController(
     vsync: this,
     duration: Duration(milliseconds: s.settings.transitionMs),
@@ -207,6 +213,7 @@ class _ImageCanvasState extends State<ImageCanvas>
   void initState() {
     super.initState();
     _enter.value = 1;
+    _bindSmoothZoom(s);
     _dragEndSub = PlatformOps.windowDragEndedEvents.listen((_) {
       if (!mounted) return;
       _nativeWindowDragging = false;
@@ -216,13 +223,41 @@ class _ImageCanvasState extends State<ImageCanvas>
   }
 
   @override
+  void didUpdateWidget(covariant ImageCanvas oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      _unbindSmoothZoom(oldWidget.state);
+      _stopSmoothZoom();
+      _bindSmoothZoom(widget.state);
+    }
+  }
+
+  void _bindSmoothZoom(ViewerState target) {
+    target.onSmoothZoom = _smoothZoomBy;
+    target.onWindowOriginShifted = _smoothZoom.shiftFocal;
+    target.onCancelSmoothZoom = _stopSmoothZoom;
+  }
+
+  void _unbindSmoothZoom(ViewerState target) {
+    if (target.onSmoothZoom == _smoothZoomBy) target.onSmoothZoom = null;
+    if (target.onWindowOriginShifted == _smoothZoom.shiftFocal) {
+      target.onWindowOriginShifted = null;
+    }
+    if (target.onCancelSmoothZoom == _stopSmoothZoom) {
+      target.onCancelSmoothZoom = null;
+    }
+  }
+
+  @override
   void dispose() {
+    _unbindSmoothZoom(s);
     _dragEndSub?.cancel();
     if (_pressingHand) {
       unawaited(PlatformOps.setGrabbingCursor(false));
     }
     _inertia?.dispose();
     _wheelPan?.dispose();
+    _zoomTicker?.dispose();
     _enter.dispose();
     super.dispose();
   }
@@ -268,6 +303,7 @@ class _ImageCanvasState extends State<ImageCanvas>
 
   // —— 滚轮平移（平滑可关） ——
   void _wheelPanBy(Offset delta) {
+    _stopSmoothZoom(settle: true);
     if (!s.settings.smoothWheelScroll || s.settings.smoothWheelScrollMs <= 0) {
       _stopWheelPan();
       s.panBy(delta);
@@ -305,6 +341,55 @@ class _ImageCanvasState extends State<ImageCanvas>
     _wheelRemain = Offset.zero;
   }
 
+  // —— 滚轮 / 键盘平滑缩放 ——
+  void _smoothZoomBy(double factor, Offset focal) {
+    _stopInertia();
+    _stopWheelPan();
+    final limits = s.zoomScaleLimits;
+    final target = _smoothZoom.addFactor(
+      currentScale: s.tr.scale,
+      factor: factor,
+      focal: focal,
+      minScale: limits.min,
+      maxScale: limits.max,
+      durationMs: s.settings.zoomAnimMs,
+    );
+    if (!_smoothZoom.active) {
+      s.showToast('${s.displayZoomPercent}%');
+      return;
+    }
+    s.prepareSmoothZoomWindow(_smoothZoom.focal, target);
+    if (_zoomTicker == null) {
+      _lastZoomTick = Duration.zero;
+      _zoomTicker = createTicker(_tickZoom)..start();
+    }
+    s.showToast('${s.displayZoomPercent}%');
+  }
+
+  void _tickZoom(Duration elapsed) {
+    final dtMs = _lastZoomTick == Duration.zero
+        ? 1000 / 60
+        : (elapsed - _lastZoomTick).inMicroseconds / 1000.0;
+    _lastZoomTick = elapsed;
+    final res = _smoothZoom.step(s.tr.scale, dtMs);
+    s.stepSmoothZoom(_smoothZoom.focal, res.scale);
+    s.showToast('${s.displayZoomPercent}%');
+    if (res.done) {
+      _zoomTicker?.dispose();
+      _zoomTicker = null;
+      _lastZoomTick = Duration.zero;
+      s.scheduleSmoothZoomSettle();
+    }
+  }
+
+  void _stopSmoothZoom({bool settle = false}) {
+    _zoomTicker?.dispose();
+    _zoomTicker = null;
+    _lastZoomTick = Duration.zero;
+    _smoothZoom.reset();
+    if (settle) s.settleSmoothZoomNow();
+  }
+
   // —— 滚轮 ——
   void _onSignal(PointerSignalEvent e) {
     if (e is! PointerScrollEvent) return;
@@ -336,9 +421,15 @@ class _ImageCanvasState extends State<ImageCanvas>
       case WheelAction.zoom:
         _stopInertia();
         _stopWheelPan();
-        final step = s.settings.zoomStep;
-        s.zoomAt(local, dy > 0 ? 1 / step : step);
-        s.showToast('${s.displayZoomPercent}%');
+        final factor = wheelZoomFactor(dy, s.settings.zoomStep);
+        if (factor == 1.0) return;
+        if (s.settings.smoothZoom && s.settings.zoomAnimMs > 0) {
+          _smoothZoomBy(factor, local);
+        } else {
+          _stopSmoothZoom();
+          s.zoomAt(local, factor);
+          s.showToast('${s.displayZoomPercent}%');
+        }
       case WheelAction.scrollVertical:
         _stopInertia();
         _wheelPanBy(Offset(0, -dy.sign * s.settings.scrollStep));
@@ -366,6 +457,7 @@ class _ImageCanvasState extends State<ImageCanvas>
   void _onDown(PointerDownEvent e) {
     _stopInertia();
     _stopWheelPan();
+    _stopSmoothZoom(settle: true);
     final panBtn = s.settings.mouseFor(s.mode).panButton;
     final panMask = _buttonMask(panBtn);
     final isPrimary = (e.buttons & kPrimaryMouseButton) != 0;
@@ -485,6 +577,7 @@ class _ImageCanvasState extends State<ImageCanvas>
         onPointerPanZoomStart: (_) {
           _stopInertia();
           _stopWheelPan();
+          _stopSmoothZoom(settle: true);
         },
         onPointerPanZoomUpdate: (e) {
           // 触控板：双指平移 + 捏合缩放
@@ -628,6 +721,7 @@ class _ImageCanvasState extends State<ImageCanvas>
       case DoubleClickAction.toggleFullscreen:
         s.toggleFullscreen();
       case DoubleClickAction.toggleZoom:
+        _stopSmoothZoom();
         final fit = s.fitScale(s.mode);
         if ((s.tr.scale - fit).abs() < 0.01) {
           s.setZoom(s.originalPixelScale, focal: pos);

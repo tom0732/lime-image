@@ -16,6 +16,7 @@ import 'package:limeimage/services/settings_service.dart';
 import 'package:limeimage/state/viewer_state.dart';
 import 'package:limeimage/ui/app.dart';
 import 'package:limeimage/ui/image_canvas.dart';
+import 'package:limeimage/ui/side_nav_buttons.dart';
 import 'package:limeimage/ui/theme.dart';
 import 'package:limeimage/ui/title_bar.dart';
 import 'package:limeimage/ui/viewer_page.dart';
@@ -46,6 +47,10 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
 class _Marks extends Fake implements MarksService {}
 
 class _FakeImages extends Fake implements ImageService {
+  _FakeImages([this.entries = const {}]);
+
+  final Map<String, DecodedImage> entries;
+
   @override
   final Set<String> keepAlive = {};
 
@@ -54,6 +59,13 @@ class _FakeImages extends Fake implements ImageService {
 
   @override
   void pin(String path) {}
+
+  @override
+  void prefetch(List<String> paths, int targetWidth) {}
+
+  @override
+  Future<DecodedImage> load(String path, {required int targetWidth}) async =>
+      entries[path]!;
 }
 
 DecodedImage _makeDecoded(int width, int height) {
@@ -473,4 +485,260 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(milliseconds: 500));
   });
+
+  testWidgets(
+    'SideNavButtons show independently on middle edges, navigate, and leave zone draggable',
+    (tester) async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (call) async {
+            calls.add(call);
+            if (call.method == 'beginWindowDrag') return true;
+            return null;
+          });
+
+      final settingsService = _TestSettingsService();
+      settingsService.settings
+        ..titleBarAutoHide = true
+        ..showSideNavButtons = true
+        ..wrapAround = true;
+      final imgA = _makeDecoded(800, 600);
+      final imgB = _makeDecoded(800, 600);
+      final imgC = _makeDecoded(800, 600);
+      final images = _FakeImages({'a.png': imgA, 'b.png': imgB, 'c.png': imgC});
+      final folder = FolderService(settingsService.settings)
+        ..entries = [FileEntry('a.png'), FileEntry('b.png'), FileEntry('c.png')]
+        ..index = 0;
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: folder,
+              images: images,
+              marks: _Marks(),
+            )
+            ..image = imgA
+            ..viewport = const Size(800, 600);
+      state.applyFitForMode(allowWindowResize: false);
+      addTearDown(() {
+        state.dispose();
+        folder.dispose();
+        settingsService.dispose();
+        imgA.dispose();
+        imgB.dispose();
+        imgC.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: ListenableBuilder(
+              listenable: state,
+              builder: (_, _) => ViewerPage(state: state),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      SideNavButton prevBtn() => tester.widget<SideNavButton>(
+        find.byKey(const ValueKey('sideNavPrev')),
+      );
+      SideNavButton nextBtn() => tester.widget<SideNavButton>(
+        find.byKey(const ValueKey('sideNavNext')),
+      );
+
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: const Offset(400, 300));
+      await tester.pump();
+      expect(prevBtn().visible, isFalse);
+      expect(nextBtn().visible, isFalse);
+
+      // 靠近左上角（非中部高度）不显示
+      await mouse.moveTo(const Offset(30, 40));
+      await tester.pump();
+      expect(prevBtn().visible, isFalse);
+      expect(nextBtn().visible, isFalse);
+
+      // 靠近左侧中部：仅左按钮显示
+      await mouse.moveTo(const Offset(36, 300));
+      await tester.pump();
+      expect(prevBtn().visible, isTrue);
+      expect(nextBtn().visible, isFalse);
+
+      // 靠近右侧中部：仅右按钮显示，连点两次切换两张图且不触发拖窗
+      await mouse.moveTo(const Offset(764, 300));
+      await tester.pump();
+      expect(prevBtn().visible, isFalse);
+      expect(nextBtn().visible, isTrue);
+
+      await tester.tap(find.byKey(const ValueKey('sideNavNext')));
+      await tester.pumpAndSettle();
+      expect(folder.index, 1);
+      await tester.tap(find.byKey(const ValueKey('sideNavNext')));
+      await tester.pumpAndSettle();
+      expect(folder.index, 2);
+      expect(calls.where((c) => c.method == 'beginWindowDrag'), isEmpty);
+
+      // 移至左侧中部点击左按钮返回上一张
+      await mouse.moveTo(const Offset(36, 300));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('sideNavPrev')));
+      await tester.pumpAndSettle();
+      expect(folder.index, 1);
+
+      // 关闭循环翻页且位于首张时，左按钮自动隐藏
+      settingsService.settings.wrapAround = false;
+      await state.goToIndex(0);
+      await tester.pump();
+      await mouse.moveTo(const Offset(36, 300));
+      await tester.pump();
+      expect(prevBtn().visible, isFalse);
+
+      // 切到漫画模式隐藏两侧按钮；切回后关闭设置开关也隐藏
+      state.mode = ViewMode.comic;
+      await mouse.moveTo(const Offset(764, 300));
+      await tester.pump();
+      expect(nextBtn().visible, isFalse);
+
+      state.mode = ViewMode.autoFit;
+      settingsService.settings.showSideNavButtons = false;
+      await mouse.moveTo(const Offset(764, 300));
+      await tester.pump();
+      expect(nextBtn().visible, isFalse);
+
+      // 开启后在右侧热区空白处（避开 44px 圆按钮本体）拖动仍正常触发桌面拖窗
+      settingsService.settings.showSideNavButtons = true;
+      await mouse.moveTo(const Offset(700, 300));
+      await tester.pump();
+      expect(nextBtn().visible, isTrue);
+      final drag = await tester.startGesture(
+        const Offset(700, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await drag.moveBy(const Offset(-16, 12));
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'beginWindowDrag').length, 1);
+      await drag.up();
+      await tester.pump();
+
+      await mouse.removePointer();
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
+
+  testWidgets(
+    'ImageCanvas smooth wheel & key zoom eases without rebuild and settles window after shrink',
+    (tester) async {
+      final settingsService = _TestSettingsService();
+      settingsService.settings
+        ..smoothZoom = true
+        ..zoomAnimMs = 120
+        ..zoomStep = 1.15;
+      settingsService.settings.mouseFor(ViewMode.originalSize).wheel =
+          WheelAction.zoom;
+      final img = _makeDecoded(800, 600);
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: FolderService(settingsService.settings),
+              images: _FakeImages(),
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.originalSize
+            ..image = img
+            ..viewport = const Size(800, 600);
+      state.applyFitForMode(allowWindowResize: false);
+      addTearDown(() {
+        state.dispose();
+        settingsService.dispose();
+        img.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: ImageCanvas(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      var notifyCount = 0;
+      state.addListener(() => notifyCount++);
+
+      const focal = Offset(320, 240);
+      final initialScale = state.tr.scale;
+      final contentBefore = (focal - state.tr.offset) / initialScale;
+
+      // 连滚两格放大：首帧平滑推进，不一步跳到位且不触发整树 notifyListeners
+      for (var i = 0; i < 2; i++) {
+        await tester.sendEventToBinding(
+          const PointerScrollEvent(
+            position: focal,
+            scrollDelta: Offset(0, -120),
+          ),
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 16));
+      final targetUp = initialScale * 1.15 * 1.15;
+      expect(state.tr.scale, greaterThan(initialScale));
+      expect(state.tr.scale, lessThan(targetUp));
+      expect(notifyCount, 0);
+
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.tr.scale, closeTo(targetUp, 1e-4));
+      final contentAfter = (focal - state.tr.offset) / state.tr.scale;
+      expect(contentAfter.dx, closeTo(contentBefore.dx, 0.5));
+      expect(contentAfter.dy, closeTo(contentBefore.dy, 0.5));
+
+      // 键盘缩小也走平滑过渡
+      await state.invoke(AppAction.zoomOut);
+      await tester.pump(const Duration(milliseconds: 16));
+      final targetDown = initialScale * 1.15;
+      expect(state.tr.scale, lessThan(targetUp));
+      expect(state.tr.scale, greaterThan(targetDown));
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(state.tr.scale, closeTo(targetDown, 1e-4));
+
+      // 贴图小窗缩小期间透明窗口保持不动，动画收敛且停手防抖后再一次收口贴紧
+      state.tr
+        ..scale = 1.0
+        ..offset = Offset.zero;
+      state.setWindowMetricsForTest(
+        workArea: const Rect.fromLTWH(0, 0, 1920, 1040),
+        windowBounds: const Rect.fromLTWH(560, 220, 800, 600),
+      );
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(
+          position: Offset(400, 300),
+          scrollDelta: Offset(0, 120),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      // 刚收敛尚未过 140ms 防抖时窗口暂未缩回
+      expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
+      // 140ms 防抖到期后静默收口贴紧缩小后的图片
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(state.windowBounds!.width, lessThan(800));
+      expect(state.windowBounds!.height, lessThan(600));
+      expect(state.zoomSessionActive, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
 }

@@ -17,7 +17,8 @@ class _SettingsService extends Fake implements SettingsService {
   final Settings settings = Settings()
     ..showHud = false
     ..progressiveQuality = false
-    ..smoothWheelScroll = false;
+    ..smoothWheelScroll = false
+    ..smoothZoom = false;
 }
 
 class _Marks extends Fake implements MarksService {}
@@ -230,4 +231,85 @@ void main() {
       },
     );
   }
+
+  testWidgets('strip smooth wheel zoom eases cleanly and anchors scene point', (
+    tester,
+  ) async {
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
+    final picture = recorder.endRecording();
+    final bitmap = picture.toImageSync(20, 40);
+    picture.dispose();
+    final settings = _SettingsService();
+    settings.settings
+      ..smoothZoom = true
+      ..zoomAnimMs = 120;
+    settings.settings.mouseFor(ViewMode.longStrip).wheel = WheelAction.zoom;
+    final folder = FolderService(settings.settings)
+      ..entries = [FileEntry('a.png')]
+      ..index = 0;
+    final images = _Images({
+      'a.png': DecodedImage(
+        path: 'a.png',
+        naturalWidth: 20,
+        naturalHeight: 40,
+        decodedWidth: 20,
+        frames: [AnimFrame(bitmap, Duration.zero)],
+        orientation: 1,
+        fileBytes: 0,
+        truncatedFrames: false,
+      ),
+    });
+    final state =
+        ViewerState(
+            settingsService: settings,
+            folder: folder,
+            images: images,
+            marks: _Marks(),
+          )
+          ..mode = ViewMode.longStrip
+          ..image = images.pages['a.png']
+          ..viewport = const Size(700, 500);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 700,
+          height: 500,
+          child: LongStripView(state: state),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    const focal = Offset(220, 260);
+    final sceneBefore = state.stripTransform.toScene(focal);
+    for (var i = 0; i < 3; i++) {
+      await tester.sendEventToBinding(
+        const PointerScrollEvent(
+          position: focal,
+          scrollDelta: Offset(0, -120),
+        ),
+      );
+    }
+    await tester.pump(const Duration(milliseconds: 16));
+    final expectedFinal = 1.08 * 1.08 * 1.08;
+    // 首帧平滑推进，而不是瞬间跳到最终倍率
+    expect(state.stripZoom, greaterThan(1.0));
+    expect(state.stripZoom, lessThan(expectedFinal));
+    expectPoint(state.stripTransform.toScene(focal), sceneBefore, 1e-6);
+
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(state.stripZoom, closeTo(expectedFinal, 1e-6));
+    expectPoint(state.stripTransform.toScene(focal), sceneBefore, 1e-6);
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 200));
+    state.dispose();
+    folder.dispose();
+    bitmap.dispose();
+  });
 }

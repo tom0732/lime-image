@@ -20,6 +20,7 @@ import 'context_menu.dart';
 import 'image_canvas.dart';
 import 'panels.dart';
 import 'settings_page.dart';
+import 'side_nav_buttons.dart';
 import 'title_bar.dart';
 import 'widgets.dart';
 
@@ -43,6 +44,11 @@ class _ViewerPageState extends State<ViewerPage>
   bool _dialogOpen = false;
   Timer? _titleTimer;
   Timer? _cursorTimer;
+  Size _contentSize = Size.zero;
+  final ValueNotifier<({bool left, bool right})> _sideNavZone = ValueNotifier((
+    left: false,
+    right: false,
+  ));
   StreamSubscription<List<String>>? _openSub;
   StreamSubscription<void>? _dragEndSub;
   final FocusNode _focus = FocusNode();
@@ -73,6 +79,7 @@ class _ViewerPageState extends State<ViewerPage>
     _dragEndSub?.cancel();
     _titleTimer?.cancel();
     _cursorTimer?.cancel();
+    _sideNavZone.dispose();
     _focus.dispose();
     super.dispose();
   }
@@ -154,7 +161,40 @@ class _ViewerPageState extends State<ViewerPage>
     return true;
   }
 
-  // —— 标题栏 / 光标自动隐藏 ——
+  // —— 标题栏 / 光标自动隐藏 / 两侧翻页热区 ——
+  bool get _canShowSideNav =>
+      s.image != null &&
+      s.settings.showSideNavButtons &&
+      !s.mode.isScrollMode &&
+      !_showSettings &&
+      !s.showGrid &&
+      !_dragging &&
+      !_cursorHidden;
+
+  void _clearSideNavZone() {
+    if (_sideNavZone.value.left || _sideNavZone.value.right) {
+      _sideNavZone.value = (left: false, right: false);
+    }
+  }
+
+  void _updateSideNavZone(Offset pointerLocal) {
+    if (!_canShowSideNav || ContextMenuRegion.menuOpen) {
+      _clearSideNavZone();
+      return;
+    }
+    final vp = _contentSize.isEmpty ? s.viewport : _contentSize;
+    final topReserved = s.settings.titleBarAutoHide
+        ? 0.0
+        : s.settings.titleBarHeight;
+    final next = computeSideNavHit(
+      Offset(pointerLocal.dx, pointerLocal.dy - topReserved),
+      vp,
+    );
+    if (_sideNavZone.value != next) {
+      _sideNavZone.value = next;
+    }
+  }
+
   void _onMouseMove(PointerEvent e) {
     final zone = s.settings.titleBarHeight + 8;
     final nearTop = e.localPosition.dy <= zone;
@@ -165,6 +205,7 @@ class _ViewerPageState extends State<ViewerPage>
       _scheduleTitleHide();
     }
     if (_cursorHidden) setState(() => _cursorHidden = false);
+    _updateSideNavZone(e.localPosition);
     _scheduleCursorHide();
   }
 
@@ -191,7 +232,10 @@ class _ViewerPageState extends State<ViewerPage>
       return;
     }
     _cursorTimer = Timer(const Duration(seconds: 2), () {
-      if (mounted) setState(() => _cursorHidden = true);
+      if (mounted) {
+        _clearSideNavZone();
+        setState(() => _cursorHidden = true);
+      }
     });
   }
 
@@ -273,6 +317,7 @@ class _ViewerPageState extends State<ViewerPage>
 
   void _setSettingsOpen(bool open) {
     if (_showSettings == open) return;
+    if (open) _clearSideNavZone();
     setState(() {
       _showSettings = open;
       if (open) _titleVisible = true;
@@ -306,6 +351,9 @@ class _ViewerPageState extends State<ViewerPage>
     final hasImage = s.image != null;
     final titleVisible =
         !hasImage || !s.settings.titleBarAutoHide || _titleVisible;
+    final topReserved = s.settings.titleBarAutoHide
+        ? 0.0
+        : s.settings.titleBarHeight;
 
     return Focus(
       focusNode: _focus,
@@ -318,6 +366,7 @@ class _ViewerPageState extends State<ViewerPage>
         onHover: _onMouseMove,
         onExit: (_) {
           if (_titleVisible) _scheduleTitleHide();
+          _clearSideNavZone();
           _cursorTimer?.cancel();
           if (_cursorHidden) setState(() => _cursorHidden = false);
         },
@@ -342,6 +391,17 @@ class _ViewerPageState extends State<ViewerPage>
                             child: Stack(
                               children: [
                                 Positioned.fill(child: _content()),
+                                Positioned.fill(
+                                  top: topReserved,
+                                  child: SideNavButtons(
+                                    hoverZone: _sideNavZone,
+                                    enabled: _canShowSideNav,
+                                    canGoPrev: s.folder.canGoPrev,
+                                    canGoNext: s.folder.canGoNext,
+                                    onPrev: () => s.invoke(AppAction.prevImage),
+                                    onNext: () => s.invoke(AppAction.nextImage),
+                                  ),
+                                ),
                                 if (s.loading)
                                   const Positioned(
                                     right: 12,
@@ -515,6 +575,7 @@ class _ViewerPageState extends State<ViewerPage>
         child: LayoutBuilder(
           builder: (context, constraints) {
             final size = Size(constraints.maxWidth, constraints.maxHeight);
+            _contentSize = size;
             final dpr = MediaQuery.of(context).devicePixelRatio;
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) s.setViewport(size, dpr);

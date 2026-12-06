@@ -11,6 +11,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../core/platform_ops.dart';
 import '../core/smooth_scroll.dart';
+import '../core/smooth_zoom.dart';
 import '../models/enums.dart';
 import '../services/image_service.dart';
 import '../state/viewer_state.dart';
@@ -71,12 +72,20 @@ class _StripCanvasState extends State<_StripCanvas> {
   late final Ticker _ticker;
   Offset _remaining = Offset.zero;
   Duration _lastTick = Duration.zero;
+  final SmoothZoomEngine _zoomEngine = SmoothZoomEngine();
+  late final Ticker _zoomTicker;
+  Duration _lastZoomTick = Duration.zero;
+  Timer? _stripZoomSettleTimer;
+  bool _stripZoomAnimating = false;
 
   @override
   void initState() {
     super.initState();
     _ticker = Ticker(_tick);
+    _zoomTicker = Ticker(_tickZoom);
     s.stripWheelPan = _wheelPan;
+    s.onStripSmoothZoom = _smoothZoom;
+    s.onCancelStripSmoothZoom = _stopSmoothZoom;
     _jumpTick = s.comicJumpTick;
     _fitTick = s.stripFitTick;
     _dragEndSub = PlatformOps.windowDragEndedEvents.listen((_) {
@@ -91,6 +100,62 @@ class _StripCanvasState extends State<_StripCanvas> {
     _ticker.stop();
     _remaining = Offset.zero;
     _lastTick = Duration.zero;
+  }
+
+  void _stopSmoothZoom() {
+    _zoomTicker.stop();
+    _lastZoomTick = Duration.zero;
+    _zoomEngine.reset();
+    _stripZoomSettleTimer?.cancel();
+    _stripZoomSettleTimer = null;
+    _stripZoomAnimating = false;
+  }
+
+  void _smoothZoom(double factor, Offset focal) {
+    _stopMotion();
+    _stripZoomSettleTimer?.cancel();
+    final target = _zoomEngine.addFactor(
+      currentScale: s.stripZoom,
+      factor: factor,
+      focal: focal,
+      minScale: 0.05,
+      maxScale: 32.0,
+      durationMs: s.settings.zoomAnimMs,
+    );
+    if (!_zoomEngine.active) return;
+    _stripZoomAnimating = true;
+    if (_pages.isNotEmpty && _baseWidth > 0 && target > s.stripZoom) {
+      final totalW = _baseWidth * target;
+      final totalH = (_pages.last.top + _pages.last.height) * target;
+      if (totalW > _lastSyncedStripSize.width + 1 ||
+          totalH > _lastSyncedStripSize.height + 1) {
+        _lastSyncedStripSize = Size(totalW, totalH);
+        s.syncStripContentSize(_lastSyncedStripSize);
+      }
+    }
+    if (!_zoomTicker.isActive) {
+      _lastZoomTick = Duration.zero;
+      _zoomTicker.start();
+    }
+  }
+
+  void _tickZoom(Duration elapsed) {
+    final dtMs = _lastZoomTick == Duration.zero
+        ? 1000 / 60
+        : (elapsed - _lastZoomTick).inMicroseconds / 1000.0;
+    _lastZoomTick = elapsed;
+    final res = _zoomEngine.step(s.stripZoom, dtMs);
+    s.setStripZoom(res.scale, focal: _zoomEngine.focal, cancelWheelPan: false);
+    if (res.done) {
+      _zoomTicker.stop();
+      _lastZoomTick = Duration.zero;
+      _stripZoomSettleTimer?.cancel();
+      _stripZoomSettleTimer = Timer(const Duration(milliseconds: 140), () {
+        if (!mounted) return;
+        _stripZoomAnimating = false;
+        _syncStripBoundsIfNeeded();
+      });
+    }
   }
 
   void _wheelPan(Offset delta) {
@@ -127,12 +192,18 @@ class _StripCanvasState extends State<_StripCanvas> {
   void dispose() {
     _generation++;
     _syncTimer?.cancel();
+    _stripZoomSettleTimer?.cancel();
     _dragEndSub?.cancel();
     if (_pressingHand) {
       unawaited(PlatformOps.setGrabbingCursor(false));
     }
     if (s.stripWheelPan == _wheelPan) s.stripWheelPan = null;
+    if (s.onStripSmoothZoom == _smoothZoom) s.onStripSmoothZoom = null;
+    if (s.onCancelStripSmoothZoom == _stopSmoothZoom) {
+      s.onCancelStripSmoothZoom = null;
+    }
     _ticker.dispose();
+    _zoomTicker.dispose();
     super.dispose();
   }
 
@@ -314,6 +385,7 @@ class _StripCanvasState extends State<_StripCanvas> {
   void _jumpTo(int index) {
     if (index < 0 || index >= _pages.length) return;
     _stopMotion();
+    _stopSmoothZoom();
     _syncTimer?.cancel();
     s.stripTransform.offset = Offset(0, -_pages[index].top * s.stripZoom);
     _reported = index;
@@ -374,7 +446,7 @@ class _StripCanvasState extends State<_StripCanvas> {
   }
 
   void _syncStripBoundsIfNeeded() {
-    if (_pages.isEmpty || _baseWidth <= 0) return;
+    if (_stripZoomAnimating || _pages.isEmpty || _baseWidth <= 0) return;
     final totalW = _baseWidth * s.stripZoom;
     final totalH = (_pages.last.top + _pages.last.height) * s.stripZoom;
     final target = Size(totalW, totalH);
@@ -423,6 +495,7 @@ class _StripCanvasState extends State<_StripCanvas> {
           _reported = -1;
           _syncTimer?.cancel();
           _stopMotion();
+          _stopSmoothZoom();
           s.stripTransform.reset();
           unawaited(_prepare(paths, _baseWidth));
         }
@@ -491,6 +564,7 @@ class _StripCanvasState extends State<_StripCanvas> {
                 behavior: HitTestBehavior.opaque,
                 onPointerDown: (e) {
                   _stopMotion();
+                  _stopSmoothZoom();
                   final panBtn = s.settings.mouseFor(s.mode).panButton;
                   final isPrimary = (e.buttons & kPrimaryMouseButton) != 0;
                   final isPanBtn = (e.buttons & _panMask) != 0;
@@ -539,6 +613,7 @@ class _StripCanvasState extends State<_StripCanvas> {
                 },
                 onPointerPanZoomStart: (_) {
                   _stopMotion();
+                  _stopSmoothZoom();
                   _gestureScale = 1;
                 },
                 onPointerPanZoomUpdate: _panZoom,
