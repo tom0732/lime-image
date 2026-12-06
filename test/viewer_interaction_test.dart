@@ -17,6 +17,7 @@ import 'package:limeimage/state/viewer_state.dart';
 import 'package:limeimage/ui/app.dart';
 import 'package:limeimage/ui/image_canvas.dart';
 import 'package:limeimage/ui/theme.dart';
+import 'package:limeimage/ui/title_bar.dart';
 import 'package:limeimage/ui/viewer_page.dart';
 
 class _TestSettingsService extends ChangeNotifier implements SettingsService {
@@ -343,4 +344,133 @@ void main() {
       await tester.pump(const Duration(milliseconds: 250));
     },
   );
+
+  testWidgets(
+    'EmptyState shows pure black startup background, dark TitleBar, and drags window',
+    (tester) async {
+      final calls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (call) async {
+            calls.add(call);
+            if (call.method == 'beginWindowDrag') return true;
+            return null;
+          });
+
+      final settingsService = _TestSettingsService();
+      settingsService.settings
+        ..theme = ThemePref.light
+        ..titleBarAutoHide = true;
+      final img = _makeDecoded(800, 600);
+      final state = ViewerState(
+        settingsService: settingsService,
+        folder: FolderService(settingsService.settings),
+        images: _FakeImages(),
+        marks: _Marks(),
+      )..viewport = const Size(800, 600);
+      addTearDown(() {
+        state.dispose();
+        settingsService.dispose();
+        img.dispose();
+      });
+
+      await tester.pumpWidget(LimeApp(state: state));
+      await tester.pump();
+
+      final emptyBox = tester.widget<ColoredBox>(
+        find
+            .descendant(
+              of: find.byType(EmptyState),
+              matching: find.byType(ColoredBox),
+            )
+            .first,
+      );
+      expect(emptyBox.color, Colors.black);
+
+      final barBefore = tester.widget<TitleBar>(find.byType(TitleBar));
+      expect(barBefore.visible, isTrue);
+      expect(barBefore.forceDark, isTrue);
+
+      final drag = await tester.startGesture(
+        const Offset(300, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await drag.moveBy(const Offset(12, 10));
+      await tester.pump();
+      expect(calls.where((c) => c.method == 'beginWindowDrag').length, 1);
+      await drag.up();
+      await tester.pump();
+
+      // 加载图片后立即退出黑底空载态并恢复自动隐藏标题栏。
+      state.image = img;
+      state.applyFitForMode(allowWindowResize: false);
+      await tester.pump();
+
+      expect(find.byType(EmptyState), findsNothing);
+      final barAfter = tester.widget<TitleBar>(find.byType(TitleBar));
+      expect(barAfter.visible, isFalse);
+      expect(barAfter.forceDark, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
+
+  testWidgets('sub-pixel DPI delta still drags desktop window instead of pan', (
+    tester,
+  ) async {
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(platformChannel, (call) async {
+          calls.add(call);
+          if (call.method == 'beginWindowDrag') return true;
+          return null;
+        });
+
+    final settingsService = _TestSettingsService();
+    final img = _makeDecoded(801, 601);
+    final state =
+        ViewerState(
+            settingsService: settingsService,
+            folder: FolderService(settingsService.settings),
+            images: _FakeImages(),
+            marks: _Marks(),
+          )
+          ..image = img
+          ..viewport = const Size(800, 600);
+    state.tr
+      ..scale = 1.0
+      ..offset = Offset.zero;
+    addTearDown(() {
+      state.dispose();
+      settingsService.dispose();
+      img.dispose();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SizedBox(
+          width: 800,
+          height: 600,
+          child: ImageCanvas(state: state),
+        ),
+      ),
+    );
+
+    expect(state.canPanImageInside, isFalse);
+    final drag = await tester.startGesture(
+      const Offset(200, 200),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await drag.moveBy(const Offset(14, 10));
+    await tester.pump();
+    expect(calls.where((c) => c.method == 'beginWindowDrag').length, 1);
+    expect(state.tr.offset, Offset.zero);
+    await drag.up();
+    await tester.pump();
+
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 500));
+  });
 }

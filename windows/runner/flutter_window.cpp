@@ -61,8 +61,8 @@ LRESULT ResizeHitTest(HWND hwnd, LPARAM position) {
   const POINT point = {GET_X_LPARAM(position), GET_Y_LPARAM(position)};
   if (!::PtInRect(&rect, point)) return HTCLIENT;
   const UINT dpi = ::GetDpiForWindow(hwnd);
-  const int edge = ::MulDiv(8, dpi, 96);
-  const int corner = ::MulDiv(20, dpi, 96);
+  const int edge = ::MulDiv(5, dpi, 96);
+  const int corner = ::MulDiv(10, dpi, 96);
   const bool left = point.x < rect.left + edge;
   const bool right = point.x >= rect.right - edge;
   const bool top = point.y < rect.top + edge;
@@ -98,6 +98,11 @@ void ApplyIme(HWND hwnd, bool enabled) {
 BOOL CALLBACK ApplyImeToChild(HWND child, LPARAM param) {
   ApplyIme(child, param != 0);
   return TRUE;
+}
+
+bool IsPrimaryMouseButtonDown() {
+  const int vk = ::GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;
+  return (::GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
 }  // namespace
@@ -158,6 +163,7 @@ bool FlutterWindow::OnCreate() {
           SetGrabbingCursor(enabled);
           result->Success();
         } else if (call.method_name() == "beginWindowDrag") {
+          dart_channel_ready_ = true;
           const bool started = BeginWindowDrag();
           result->Success(flutter::EncodableValue(started));
         } else if (call.method_name() == "consumePendingFiles") {
@@ -253,6 +259,24 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  // 主看图窗口彻底接管非客户区计算，绕过 window_manager 的 8px 边框内缩，
+  // 实现真正的 0px 纯图片窗口，同时在最大化时精准贴齐工作区。
+  if (launch_plan_.role == lime_bootstrap::AppRole::kViewer &&
+      message == WM_NCCALCSIZE && wparam == TRUE) {
+    auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+    if (::IsZoomed(hwnd) &&
+        (::GetWindowLongPtr(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
+      HMONITOR monitor =
+          ::MonitorFromRect(&params->rgrc[0], MONITOR_DEFAULTTONEAREST);
+      MONITORINFO mi{};
+      mi.cbSize = sizeof(mi);
+      if (monitor && ::GetMonitorInfoW(monitor, &mi)) {
+        params->rgrc[0] = mi.rcWork;
+      }
+    }
+    return 0;
+  }
+
   if (message == WM_NCHITTEST) {
     const LRESULT hit = ResizeHitTest(hwnd, lparam);
     if (hit != HTCLIENT) return hit;
@@ -268,7 +292,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (window_dragging_) {
     switch (message) {
       case WM_MOUSEMOVE: {
-        if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+        if (!IsPrimaryMouseButtonDown()) {
           EndWindowDrag(true);
           return 0;
         }
@@ -338,6 +362,14 @@ void FlutterWindow::ApplyTransparentViewerStyle() {
   if (!hwnd) {
     return;
   }
+  // 去掉 WS_CAPTION 彻底杜绝 Win10/11 原生标题栏与右上角按钮透出，
+  // 保留 WS_THICKFRAME / 最小化 / 最大化 / 任务栏菜单能力。
+  const LONG_PTR style = ::GetWindowLongPtr(hwnd, GWL_STYLE);
+  const LONG_PTR desired_style = style & ~WS_CAPTION;
+  if (desired_style != style) {
+    ::SetWindowLongPtr(hwnd, GWL_STYLE, desired_style);
+  }
+
   const DWORD corner_pref = DWMWCP_DONOTROUND;
   ::DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner_pref,
                           sizeof(corner_pref));
@@ -346,16 +378,27 @@ void FlutterWindow::ApplyTransparentViewerStyle() {
   ::DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border_none,
                           sizeof(border_none));
 
-  const MARGINS margins = {-1, -1, -1, -1};
+  // 使用 0 边距避免 DWM 玻璃帧在无边框窗口上引入阴影外晕或原生按钮。
+  const MARGINS margins = {0, 0, 0, 0};
   ::DwmExtendFrameIntoClientArea(hwnd, &margins);
 
   if (HMODULE user32 = ::GetModuleHandleW(L"user32.dll")) {
     auto set_wca = reinterpret_cast<SetWindowCompositionAttributeFn>(
         ::GetProcAddress(user32, "SetWindowCompositionAttribute"));
     if (set_wca) {
+      // 先重置再施加 AccentFlags=2，使 DWM 严格按 0x00000000 全透明合成，
+      // 防止 AccentFlags=0 时回退成系统主题强调色（蓝色）。
+      AccentPolicy reset = {ACCENT_DISABLED, 2, 0x00000000, 0};
+      WindowCompositionAttribData reset_data = {
+          kWcaAccentPolicy,
+          &reset,
+          sizeof(reset),
+      };
+      set_wca(hwnd, &reset_data);
+
       AccentPolicy policy = {
           ACCENT_ENABLE_TRANSPARENTGRADIENT,
-          0,
+          2,
           0x00000000,
           0,
       };
@@ -367,6 +410,10 @@ void FlutterWindow::ApplyTransparentViewerStyle() {
       set_wca(hwnd, &data);
     }
   }
+
+  ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
 }
 
 void FlutterWindow::SetGrabbingCursor(bool enabled) {
@@ -399,7 +446,7 @@ bool FlutterWindow::BeginWindowDrag() {
   if (!hwnd || ::IsZoomed(hwnd)) {
     return false;
   }
-  if (!(::GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+  if (!IsPrimaryMouseButtonDown()) {
     return false;
   }
   if (!::GetCursorPos(&drag_start_cursor_) ||
@@ -429,7 +476,7 @@ void FlutterWindow::EndWindowDrag(bool release_capture) {
   if (arrow_cursor_) {
     ::SetCursor(arrow_cursor_);
   }
-  if (dart_channel_ready_ && channel_) {
+  if (channel_) {
     channel_->InvokeMethod("windowDragEnded", nullptr);
   }
 }

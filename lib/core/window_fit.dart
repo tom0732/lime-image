@@ -153,11 +153,9 @@ class WindowFit {
 
     final scaledW = contentSize.width * scale;
     final scaledH = contentSize.height * scale;
-    final winW = scaledW.roundToDouble().clamp(bounds.effMinW, workArea.width);
-    final vpH = scaledH.roundToDouble().clamp(
-      bounds.minVp.height,
-      bounds.maxVp.height,
-    );
+    final winW = _ceilPx(scaledW).clamp(bounds.effMinW, workArea.width);
+    final rawH = _ceilPx(scaledH);
+    final vpH = rawH.clamp(bounds.minVp.height, bounds.maxVp.height);
     final winH = (vpH + chromeHeight).clamp(bounds.effMinH, workArea.height);
     final finalVp = Size(winW, math.max(1.0, winH - chromeHeight));
 
@@ -255,11 +253,8 @@ class WindowFit {
     final imgLeft = screenFocal.dx - contentPoint.dx * newScale;
     final imgTop = screenFocal.dy - contentPoint.dy * newScale;
 
-    final winW = imgW.roundToDouble().clamp(bounds.effMinW, workArea.width);
-    final vpH = imgH.roundToDouble().clamp(
-      bounds.minVp.height,
-      bounds.maxVp.height,
-    );
+    final winW = _ceilPx(imgW).clamp(bounds.effMinW, workArea.width);
+    final vpH = _ceilPx(imgH).clamp(bounds.minVp.height, bounds.maxVp.height);
     final winH = (vpH + chromeHeight).clamp(bounds.effMinH, workArea.height);
     final finalVp = Size(winW, math.max(1.0, winH - chromeHeight));
 
@@ -319,14 +314,10 @@ class WindowFit {
       chromeHeight: chromeHeight,
       minWindowSize: minWindowSize,
     );
-    final winW = stripContentSize.width.roundToDouble().clamp(
-      bounds.effMinW,
-      workArea.width,
-    );
-    final vpH = stripContentSize.height.roundToDouble().clamp(
-      bounds.minVp.height,
-      bounds.maxVp.height,
-    );
+    final stripW = _ceilPx(stripContentSize.width);
+    final stripH = _ceilPx(stripContentSize.height);
+    final winW = stripW.clamp(bounds.effMinW, workArea.width);
+    final vpH = stripH.clamp(bounds.minVp.height, bounds.maxVp.height);
     final winH = (vpH + chromeHeight).clamp(bounds.effMinH, workArea.height);
     final center = currentBounds.isEmpty
         ? workArea.center
@@ -393,6 +384,8 @@ class WindowFit {
     }
     return Offset(dx, dy);
   }
+
+  static double _ceilPx(double v) => (v - 1e-6).ceilToDouble();
 
   static ({double effMinW, double effMinH, Size minVp, Size maxVp})
   _viewportBounds({

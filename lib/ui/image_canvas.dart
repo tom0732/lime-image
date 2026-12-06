@@ -644,19 +644,124 @@ class _ImageCanvasState extends State<ImageCanvas>
   }
 }
 
-/// 空白状态：只显示图标，不显示拖入提示和打开按钮。
-class EmptyState extends StatelessWidget {
-  const EmptyState({super.key, required this.onOpen});
+/// 空白状态：纯黑启动背景 + 居中图标，支持左键按住变手状光标在桌面拖动窗口。
+class EmptyState extends StatefulWidget {
+  const EmptyState({super.key, required this.state, required this.onOpen});
+  final ViewerState state;
   final VoidCallback onOpen;
 
   @override
+  State<EmptyState> createState() => _EmptyStateState();
+}
+
+class _EmptyStateState extends State<EmptyState> {
+  ViewerState get s => widget.state;
+
+  bool _pressingHand = false;
+  bool _pendingDrag = false;
+  bool _nativeWindowDragging = false;
+  Offset _downLocal = Offset.zero;
+  StreamSubscription<void>? _dragEndSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _dragEndSub = PlatformOps.windowDragEndedEvents.listen((_) {
+      if (!mounted) return;
+      _nativeWindowDragging = false;
+      _pendingDrag = false;
+      if (_pressingHand) setState(() => _pressingHand = false);
+    });
+  }
+
+  @override
+  void dispose() {
+    _dragEndSub?.cancel();
+    if (_pressingHand) {
+      unawaited(PlatformOps.setGrabbingCursor(false));
+    }
+    super.dispose();
+  }
+
+  void _setPressingHand(bool value) {
+    if (_pressingHand != value) {
+      setState(() => _pressingHand = value);
+    }
+    unawaited(PlatformOps.setGrabbingCursor(value));
+  }
+
+  void _onDown(PointerDownEvent e) {
+    if ((e.buttons & kPrimaryMouseButton) == 0) return;
+    _downLocal = e.localPosition;
+    _nativeWindowDragging = false;
+    _pendingDrag = !s.isFullscreen && !s.isMaximized;
+    _setPressingHand(true);
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    if (!_pendingDrag || _nativeWindowDragging) return;
+    if ((e.localPosition - _downLocal).distance < 2.0) return;
+    _nativeWindowDragging = true;
+    unawaited(_startDesktopWindowDrag());
+  }
+
+  Future<void> _startDesktopWindowDrag() async {
+    if (PlatformOps.supportsNativeWindowDrag) {
+      final started = await PlatformOps.beginWindowDrag();
+      if (!started && mounted) {
+        _nativeWindowDragging = false;
+        _pendingDrag = false;
+        _setPressingHand(false);
+      }
+      return;
+    }
+    try {
+      await windowManager.startDragging();
+    } catch (_) {}
+    if (mounted) {
+      _nativeWindowDragging = false;
+      _pendingDrag = false;
+      _setPressingHand(false);
+    }
+  }
+
+  void _onUp(PointerUpEvent e) {
+    _pendingDrag = false;
+    _nativeWindowDragging = false;
+    if (_pressingHand) _setPressingHand(false);
+  }
+
+  void _onCancel(PointerCancelEvent e) {
+    if (_nativeWindowDragging) return;
+    _pendingDrag = false;
+    if (_pressingHand) _setPressingHand(false);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: Icon(
-        Icons.image_outlined,
-        size: 60,
-        color: scheme.outline.withValues(alpha: 0.7),
+    final handCursor = Platform.isWindows
+        ? SystemMouseCursors.click
+        : SystemMouseCursors.grabbing;
+    final cursor = _pressingHand ? handCursor : MouseCursor.defer;
+
+    return MouseRegion(
+      cursor: cursor,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        onPointerDown: _onDown,
+        onPointerMove: _onMove,
+        onPointerUp: _onUp,
+        onPointerCancel: _onCancel,
+        child: ColoredBox(
+          color: Colors.black,
+          child: Center(
+            child: Icon(
+              Icons.image_outlined,
+              size: 60,
+              color: Colors.white.withValues(alpha: 0.35),
+            ),
+          ),
+        ),
       ),
     );
   }

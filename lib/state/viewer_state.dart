@@ -459,7 +459,7 @@ class ViewerState extends ChangeNotifier {
   bool get canPanImageInside {
     final c = contentSize;
     if (c.isEmpty || viewport.isEmpty) return false;
-    const eps = 0.5;
+    const eps = 1.5;
     return c.width * tr.scale > viewport.width + eps ||
         c.height * tr.scale > viewport.height + eps;
   }

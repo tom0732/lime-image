@@ -187,6 +187,31 @@ void main() {
       expect(hPlan.windowBounds.height, 1040);
       expect(hPlan.windowBounds.width, 420);
     });
+
+    test('ceils fractional fitted dimensions to avoid sub-pixel overflow', () {
+      const content = Size(1001, 701);
+      final plan = WindowFit.computeForMode(
+        mode: ViewMode.originalSize,
+        contentSize: content,
+        currentBounds: initialBounds,
+        workArea: workArea,
+        devicePixelRatio: 1.5,
+        minZoom: 0.05,
+        maxZoom: 32,
+        upscaleSmallImages: false,
+        readingDirection: ReadingDirection.ltr,
+      );
+      expect(plan.windowBounds.width, 668);
+      expect(plan.windowBounds.height, 468);
+      expect(
+        plan.windowBounds.width,
+        greaterThanOrEqualTo(content.width * plan.scale),
+      );
+      expect(
+        plan.windowBounds.height,
+        greaterThanOrEqualTo(content.height * plan.scale),
+      );
+    });
   });
 
   group('WindowFit.computeForZoom', () {

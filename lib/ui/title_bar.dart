@@ -14,22 +14,39 @@ import 'metadata_panel.dart';
 
 /// 自绘标题栏：自动隐藏、可拖动，只显示文件名
 class TitleBar extends StatelessWidget {
-  const TitleBar({super.key, required this.state, required this.visible});
+  const TitleBar({
+    super.key,
+    required this.state,
+    required this.visible,
+    this.forceDark = false,
+  });
 
   final ViewerState state;
   final bool visible;
+  final bool forceDark;
 
   @override
   Widget build(BuildContext context) {
     final s = state;
-    final scheme = Theme.of(context).colorScheme;
-    final dark = scheme.brightness == Brightness.dark;
+    final baseTheme = Theme.of(context);
+    final baseScheme = baseTheme.colorScheme;
+    final useDark = forceDark && baseScheme.brightness != Brightness.dark;
+    final scheme = useDark
+        ? ColorScheme.dark(
+            primary: baseScheme.primary,
+            surface: const Color(0xFF0D0D0F),
+          )
+        : baseScheme;
+    final dark = forceDark || scheme.brightness == Brightness.dark;
+    final barBg = forceDark
+        ? const Color(0xFF0D0D0F)
+        : LimeTheme.overlaySurface(scheme, alpha: 0.92);
     final h = s.settings.titleBarHeight;
     final path = s.folder.currentPath;
     final title = path == null ? 'lime image' : p.basename(path);
     final full = s.isFullscreen;
 
-    return IgnorePointer(
+    Widget bar = IgnorePointer(
       ignoring: !visible,
       child: AnimatedSlide(
         duration: const Duration(milliseconds: 170),
@@ -42,7 +59,7 @@ class TitleBar extends StatelessWidget {
             height: h,
             child: DecoratedBox(
               decoration: BoxDecoration(
-                color: LimeTheme.overlaySurface(scheme, alpha: 0.92),
+                color: barBg,
                 border: Border(
                   bottom: BorderSide(
                     color: dark ? Colors.white10 : Colors.black12,
@@ -68,10 +85,9 @@ class TitleBar extends StatelessWidget {
                           title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: scheme.onSurface.withValues(alpha: 0.92),
-                              ),
+                          style: baseTheme.textTheme.bodyMedium?.copyWith(
+                            color: scheme.onSurface.withValues(alpha: 0.92),
+                          ),
                         ),
                       ),
                     ),
@@ -108,6 +124,10 @@ class TitleBar extends StatelessWidget {
         ),
       ),
     );
+    if (useDark) {
+      bar = Theme(data: baseTheme.copyWith(colorScheme: scheme), child: bar);
+    }
+    return bar;
   }
 }
 

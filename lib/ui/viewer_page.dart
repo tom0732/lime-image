@@ -304,6 +304,8 @@ class _ViewerPageState extends State<ViewerPage>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasImage = s.image != null;
+    final titleVisible =
+        !hasImage || !s.settings.titleBarAutoHide || _titleVisible;
 
     return Focus(
       focusNode: _focus,
@@ -466,14 +468,15 @@ class _ViewerPageState extends State<ViewerPage>
                     Filmstrip(state: s),
                 ],
               ),
-              // 标题栏浮在最上层，横跨整个窗口宽度
+              // 标题栏浮在最上层，横跨整个窗口宽度；空载启动时默认深色可见。
               Positioned(
                 left: 0,
                 right: 0,
                 top: 0,
                 child: TitleBar(
                   state: s,
-                  visible: !s.settings.titleBarAutoHide || _titleVisible,
+                  visible: titleVisible,
+                  forceDark: !hasImage,
                 ),
               ),
             ],
@@ -517,7 +520,10 @@ class _ViewerPageState extends State<ViewerPage>
               if (mounted) s.setViewport(size, dpr);
             });
             if (s.image == null) {
-              return EmptyState(onOpen: () => s.invoke(AppAction.openFile));
+              return EmptyState(
+                state: s,
+                onOpen: () => s.invoke(AppAction.openFile),
+              );
             }
             switch (s.mode) {
               case ViewMode.comic:

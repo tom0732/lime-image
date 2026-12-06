@@ -368,7 +368,7 @@ class _StripCanvasState extends State<_StripCanvas> {
     if (_pages.isEmpty) return false;
     final totalH = (_pages.last.top + _pages.last.height) * s.stripZoom;
     final totalW = _baseWidth * s.stripZoom;
-    const eps = 0.5;
+    const eps = 1.5;
     return totalW > viewportSize.width + eps ||
         totalH > viewportSize.height + eps;
   }

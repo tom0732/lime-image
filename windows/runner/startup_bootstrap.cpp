@@ -434,8 +434,10 @@ WindowLaunchPlan PrepareLaunchPlan(const std::vector<std::string>& args) {
 
   const bool use_light =
       (cfg.theme == "light") || (cfg.theme == "system" && IsSystemLightTheme());
-  plan.background_color =
-      use_light ? RGB(0xF7, 0xF7, 0xF8) : RGB(0x18, 0x18, 0x1B);
+  plan.background_color = is_batch
+                              ? (use_light ? RGB(0xF7, 0xF7, 0xF8)
+                                           : RGB(0x18, 0x18, 0x1B))
+                              : RGB(0x00, 0x00, 0x00);
 
   if (is_batch) {
     CenterOnCursorMonitor(
