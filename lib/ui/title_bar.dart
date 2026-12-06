@@ -125,7 +125,10 @@ class TitleBar extends StatelessWidget {
       ),
     );
     if (useDark) {
-      bar = Theme(data: baseTheme.copyWith(colorScheme: scheme), child: bar);
+      bar = Theme(
+        data: baseTheme.copyWith(colorScheme: scheme),
+        child: bar,
+      );
     }
     return bar;
   }
