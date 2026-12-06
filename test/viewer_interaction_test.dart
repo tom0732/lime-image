@@ -44,7 +44,13 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Marks extends Fake implements MarksService {}
+class _Marks extends Fake implements MarksService {
+  @override
+  bool isMarked(String path) => false;
+
+  @override
+  int get count => 0;
+}
 
 class _FakeImages extends Fake implements ImageService {
   _FakeImages([this.entries = const {}]);
@@ -726,9 +732,15 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 16));
       expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
-      for (var i = 0; i < 40; i++) {
+      expect(state.zoomSessionActive, isTrue);
+      // 逐帧推进至动画刚收敛，确认缩小期间全程未提前触发缩窗
+      var frames = 0;
+      while (frames < 24 && (state.tr.scale - 1 / 1.15).abs() > 1e-6) {
         await tester.pump(const Duration(milliseconds: 16));
+        expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
+        frames++;
       }
+      expect(state.tr.scale, closeTo(1 / 1.15, 1e-6));
       // 刚收敛尚未过 140ms 防抖时窗口暂未缩回
       expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
       // 140ms 防抖到期后静默收口贴紧缩小后的图片
