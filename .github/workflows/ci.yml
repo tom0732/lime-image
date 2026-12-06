@@ -21,7 +21,15 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
       - run: flutter pub get
-      - run: dart format --output=none --set-exit-if-changed lib test tool
+      - name: Check dart format
+        shell: pwsh
+        run: |
+          dart format --output=none --set-exit-if-changed lib test tool
+          if ($LASTEXITCODE -ne 0) {
+            dart format lib test tool
+            git diff -- lib test tool
+            exit 1
+          }
       - run: flutter analyze
       - run: flutter build windows --release
       - name: Run tests (Windows)
