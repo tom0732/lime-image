@@ -448,11 +448,8 @@ class ViewerState extends ChangeNotifier {
   double get effectiveScale => mode.isScrollMode ? stripZoom : tr.scale;
 
   /// 物理像素 1:1 对应的逻辑缩放倍率（高分屏下避免放大模糊）。
-  double get originalPixelScale =>
-      (1.0 / math.max(1.0, devicePixelRatio)).clamp(
-        settings.minZoom,
-        settings.maxZoom,
-      );
+  double get originalPixelScale => (1.0 / math.max(1.0, devicePixelRatio))
+      .clamp(settings.minZoom, settings.maxZoom);
 
   /// 相对物理像素 1:1 的显示百分比（物理 1:1 准确显示为 100%）。
   int get displayZoomPercent =>
