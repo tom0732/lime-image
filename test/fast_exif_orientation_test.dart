@@ -11,10 +11,7 @@ import 'package:limeimage/services/folder_service.dart';
 import 'package:limeimage/services/image_service.dart';
 import 'package:path/path.dart' as p;
 
-Uint8List _buildTiffWithOrientation(
-  int? orientation, {
-  required Endian endian,
-}) {
+Uint8List _buildTiffWithOrientation(int? orientation, {required Endian endian}) {
   final little = endian == Endian.little;
   final hasTag = orientation != null;
   final count = hasTag ? 1 : 0;
@@ -128,6 +125,9 @@ Future<int> _exifPkgOrientation(Uint8List bytes) async {
   return 1;
 }
 
+int? _fast(Uint8List b, ImageFormat f) =>
+    FormatSniffer.parseExifOrientationFast(b, f);
+
 Future<Uint8List> _realPngBytes(int w, int h) async {
   final recorder = ui.PictureRecorder();
   Canvas(recorder).drawColor(Colors.green, BlendMode.src);
@@ -147,71 +147,44 @@ void main() {
       for (final endian in [Endian.little, Endian.big]) {
         for (var ori = 1; ori <= 8; ori++) {
           final tiff = _buildTiffWithOrientation(ori, endian: endian);
-          final tiffFast = FormatSniffer.parseExifOrientationFast(
-            tiff,
-            ImageFormat.tiff,
-          );
-          expect(tiffFast, await _exifPkgOrientation(tiff));
+          expect(_fast(tiff, ImageFormat.tiff), await _exifPkgOrientation(tiff));
 
           final jpeg = _buildJpegWithApp1(
             tiff,
             withXmpBefore: ori.isEven,
             extraFfPadding: false,
           );
-          final jpegFast = FormatSniffer.parseExifOrientationFast(
-            jpeg,
-            ImageFormat.jpeg,
-          );
-          expect(jpegFast, await _exifPkgOrientation(jpeg));
+          expect(_fast(jpeg, ImageFormat.jpeg), await _exifPkgOrientation(jpeg));
         }
       }
       final padded = _buildJpegWithApp1(
         _buildTiffWithOrientation(6, endian: Endian.little),
         extraFfPadding: true,
       );
-      final paddedOri = FormatSniffer.parseExifOrientationFast(
-        padded,
-        ImageFormat.jpeg,
-      );
-      expect(paddedOri, 6);
+      expect(_fast(padded, ImageFormat.jpeg), 6);
     });
 
     test('returns 1 on SOS without EXIF, null when truncated', () {
-      final noExif = Uint8List.fromList([
-        0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08, 1, 1, 0, 0, 63, 0, 0xFF, 0xD9,
-      ]);
-      final o = FormatSniffer.parseExifOrientationFast(
-        noExif,
-        ImageFormat.jpeg,
-      );
-      expect(o, 1);
+      final b = BytesBuilder();
+      b.add([0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x08]);
+      b.add([1, 1, 0, 0, 63, 0, 0xFF, 0xD9]);
+      final noExif = b.toBytes();
+      expect(_fast(noExif, ImageFormat.jpeg), 1);
 
       final bigJpeg = _buildJpegWithApp1(
         _buildTiffWithOrientation(6, endian: Endian.little),
       );
       final truncated = Uint8List.sublistView(bigJpeg, 0, 14);
-      final truncOri = FormatSniffer.parseExifOrientationFast(
-        truncated,
-        ImageFormat.jpeg,
-      );
-      expect(truncOri, isNull);
+      expect(_fast(truncated, ImageFormat.jpeg), isNull);
     });
 
     test('parses WebP EXIF in head and seeks tail on large WebP', () async {
       final noExifWebp = _buildWebp(withVp8x: false);
-      final o1 = FormatSniffer.parseExifOrientationFast(
-        noExifWebp,
-        ImageFormat.webp,
-      );
-      expect(o1, 1);
+      expect(_fast(noExifWebp, ImageFormat.webp), 1);
 
       final tiff6 = _buildTiffWithOrientation(6, endian: Endian.little);
       final webpHead = _buildWebp(exifPayload: tiff6);
-      final o6 = FormatSniffer.parseExifOrientationFast(
-        webpHead,
-        ImageFormat.webp,
-      );
-      expect(o6, 6);
+      expect(_fast(webpHead, ImageFormat.webp), 6);
 
       final tiff8 = _buildTiffWithOrientation(8, endian: Endian.big);
       final hdr = 'Exif\x00\x00'.codeUnits;
@@ -221,11 +194,7 @@ void main() {
         paddingBytesBeforeExif: 70 * 1024,
       );
       final headSlice = Uint8List.sublistView(bigWebp, 0, 65536);
-      final headOri = FormatSniffer.parseExifOrientationFast(
-        headSlice,
-        ImageFormat.webp,
-      );
-      expect(headOri, isNull);
+      expect(_fast(headSlice, ImageFormat.webp), isNull);
 
       final dir = await Directory.systemTemp.createTemp('lime_webp_exif_');
       try {
@@ -280,10 +249,7 @@ void main() {
 
         service.clear();
 
-        final tokens = List<ThumbCancelToken>.generate(
-          8,
-          (_) => ThumbCancelToken(),
-        );
+        final tokens = List.generate(8, (_) => ThumbCancelToken());
         final futures = <Future<ThumbImage?>>[];
         for (var i = 0; i < 8; i++) {
           futures.add(
