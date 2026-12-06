@@ -1,6 +1,11 @@
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../../core/win_native.dart';
+
+/// 启用原生 C++ SIMD 像素加速的最小像素阈值，避免极小图触发无谓 FFI 分配。
+const int _kNativePixThreshold = 4096;
+
 /// 一张位图：B,G,R,A 顺序，alpha 预乘（和 WIC 的 32bppPBGRA 一致）。
 class Pix {
   Pix(this.width, this.height, this.data)
@@ -26,6 +31,14 @@ class Pix {
 
 /// ffmpeg 给的 RGBA（已预乘）换成 BGRA
 void rgbaToBgraInPlace(Uint8List p) {
+  if ((p.length >> 2) >= _kNativePixThreshold &&
+      WinNative.pixRgbaToBgraInPlaceSync(p)) {
+    return;
+  }
+  rgbaToBgraInPlaceDart(p);
+}
+
+void rgbaToBgraInPlaceDart(Uint8List p) {
   for (var i = 0; i < p.length; i += 4) {
     final r = p[i];
     p[i] = p[i + 2];
@@ -36,6 +49,19 @@ void rgbaToBgraInPlace(Uint8List p) {
 /// 按 EXIF 方向码（1..8）重排像素。用户的旋转 / 翻转也映射成同一套码：
 /// 顺时针 90 = 6，180 = 3，逆时针 90 = 8，水平翻转 = 2，垂直翻转 = 4。
 Pix orient(Pix src, int code) {
+  if (code <= 1 || code > 8) return src;
+  final w = src.width, h = src.height;
+  if (w * h >= _kNativePixThreshold) {
+    final native = WinNative.pixOrientSync(src.data, w, h, code);
+    if (native != null) {
+      final swap = code >= 5;
+      return Pix(swap ? h : w, swap ? w : h, native);
+    }
+  }
+  return orientDart(src, code);
+}
+
+Pix orientDart(Pix src, int code) {
   if (code <= 1 || code > 8) return src;
   final w = src.width, h = src.height;
   final swap = code >= 5;
@@ -105,6 +131,20 @@ Pix crop(Pix src, IRect r) {
 
 /// 找出四周和左上角颜色相近的纯色边，返回内容区域
 IRect trimBounds(Pix p, int tolerance, int padding) {
+  if (p.width * p.height >= _kNativePixThreshold) {
+    final r = WinNative.pixTrimBoundsSync(
+      p.data,
+      p.width,
+      p.height,
+      tolerance,
+      padding,
+    );
+    if (r != null) return IRect(r.$1, r.$2, r.$3, r.$4);
+  }
+  return trimBoundsDart(p, tolerance, padding);
+}
+
+IRect trimBoundsDart(Pix p, int tolerance, int padding) {
   final w = p.width, h = p.height;
   final d = p.data;
   final b0 = d[0], g0 = d[1], r0 = d[2], a0 = d[3];
@@ -237,6 +277,15 @@ Uint8List _resample1d(Uint8List s, int w, int h, int target, bool horizontal) {
 
 /// 预乘像素铺到不透明背景上（[argb] 是 0xAARRGGBB），结果 alpha 全 255
 Pix flatten(Pix src, int argb) {
+  final pxCount = src.width * src.height;
+  if (pxCount >= _kNativePixThreshold) {
+    final native = WinNative.pixFlattenSync(src.data, pxCount, argb);
+    if (native != null) return Pix(src.width, src.height, native);
+  }
+  return flattenDart(src, argb);
+}
+
+Pix flattenDart(Pix src, int argb) {
   final br = (argb >> 16) & 0xFF, bg = (argb >> 8) & 0xFF, bb = argb & 0xFF;
   final s = src.data;
   final out = Uint8List(s.length);
@@ -259,6 +308,15 @@ Pix flatten(Pix src, int argb) {
 
 /// 预乘 -> 直通 alpha（编码器要的是直通）
 Uint8List unpremultiplied(Pix src) {
+  final pxCount = src.width * src.height;
+  if (pxCount >= _kNativePixThreshold) {
+    final native = WinNative.pixUnpremultiplySync(src.data, pxCount);
+    if (native != null) return native;
+  }
+  return unpremultipliedDart(src);
+}
+
+Uint8List unpremultipliedDart(Pix src) {
   final s = src.data;
   final out = Uint8List.fromList(s);
   for (var i = 0; i < out.length; i += 4) {

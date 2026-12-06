@@ -8,6 +8,9 @@ add_library(lime_native SHARED
   "shell_ops.cpp"
   "dir_scan.cpp"
   "shell_thumb.cpp"
+  "native_decode.cpp"
+  "pixel_ops.cpp"
+  "third_party_impl.cpp"
   "lime_native.def"
 )
 
@@ -25,10 +28,21 @@ target_compile_definitions(lime_native PRIVATE
   "WIN32_LEAN_AND_MEAN"
   "_WIN32_WINNT=0x0A00"
   "NTDDI_VERSION=0x0A000000"
-  "_HAS_EXCEPTIONS=0"
 )
 
-target_compile_options(lime_native PRIVATE /W4 /WX /utf-8 /EHsc)
+# 自有源码保持严格 /W4 /WX；仓库内置单头文件解码器单独降级警告级别
+set_source_files_properties(
+  "shell_ops.cpp"
+  "dir_scan.cpp"
+  "shell_thumb.cpp"
+  "native_decode.cpp"
+  "pixel_ops.cpp"
+  PROPERTIES COMPILE_OPTIONS "/W4;/WX;/utf-8;/EHsc"
+)
+set_source_files_properties(
+  "third_party_impl.cpp"
+  PROPERTIES COMPILE_OPTIONS "/W0;/utf-8;/EHsc"
+)
 target_include_directories(lime_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 target_link_libraries(lime_native PRIVATE

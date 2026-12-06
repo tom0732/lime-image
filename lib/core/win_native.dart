@@ -84,6 +84,82 @@ typedef _ProbeSizesDart = int Function(
   Pointer<Int32>,
 );
 
+typedef _DecodeImageNative = Int32 Function(
+  Pointer<Utf16>,
+  Int32,
+  Int32,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+);
+typedef _DecodeImageDart = int Function(
+  Pointer<Utf16>,
+  int,
+  int,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+);
+
+typedef _PixOrientNative = Int32 Function(
+  Pointer<Uint8>,
+  Int32,
+  Int32,
+  Int32,
+  Pointer<Uint8>,
+);
+typedef _PixOrientDart = int Function(
+  Pointer<Uint8>,
+  int,
+  int,
+  int,
+  Pointer<Uint8>,
+);
+
+typedef _PixRgbaToBgraNative = Int32 Function(Pointer<Uint8>, Uint32);
+typedef _PixRgbaToBgraDart = int Function(Pointer<Uint8>, int);
+
+typedef _PixFlattenNative = Int32 Function(
+  Pointer<Uint8>,
+  Uint32,
+  Uint32,
+  Pointer<Uint8>,
+);
+typedef _PixFlattenDart = int Function(
+  Pointer<Uint8>,
+  int,
+  int,
+  Pointer<Uint8>,
+);
+
+typedef _PixUnpremulNative = Int32 Function(
+  Pointer<Uint8>,
+  Uint32,
+  Pointer<Uint8>,
+);
+typedef _PixUnpremulDart = int Function(Pointer<Uint8>, int, Pointer<Uint8>);
+
+typedef _PixTrimNative = Int32 Function(
+  Pointer<Uint8>,
+  Int32,
+  Int32,
+  Int32,
+  Int32,
+  Pointer<Int32>,
+);
+typedef _PixTrimDart = int Function(
+  Pointer<Uint8>,
+  int,
+  int,
+  int,
+  int,
+  Pointer<Int32>,
+);
+
 class NativeDirEntry {
   const NativeDirEntry({
     required this.path,
@@ -108,6 +184,22 @@ class NativeThumbData {
   final int height;
 }
 
+class NativeDecodedImage {
+  const NativeDecodedImage({
+    required this.bgra,
+    required this.width,
+    required this.height,
+    required this.naturalWidth,
+    required this.naturalHeight,
+  });
+
+  final Uint8List bgra;
+  final int width;
+  final int height;
+  final int naturalWidth;
+  final int naturalHeight;
+}
+
 /// Windows 原生辅助库 `lime_native.dll` 的 FFI 绑定。
 ///
 /// 全部耗时 COM / Shell / WIC 调用均通过后台 Isolate 执行，避免阻塞 UI 线程。
@@ -118,6 +210,13 @@ class WinNative {
   static String? _dllPath;
   static DynamicLibrary? _cachedLib;
   static _NaturalCompareDart? _naturalCompareFn;
+  static _DecodeImageDart? _decodeImageFn;
+  static _FreeDart? _freeFn;
+  static _PixOrientDart? _pixOrientFn;
+  static _PixRgbaToBgraDart? _pixRgbaToBgraFn;
+  static _PixFlattenDart? _pixFlattenFn;
+  static _PixUnpremulDart? _pixUnpremulFn;
+  static _PixTrimDart? _pixTrimFn;
 
   static String? resolveDllPath() {
     if (_resolved) return _dllPath;
@@ -358,6 +457,218 @@ class WinNative {
         malloc.free(outSizes);
       }
     });
+  }
+
+  /// 在当前 Isolate 内调用原生专业格式解码（供 DecodePool / ConvertPool 零开销使用）。
+  static NativeDecodedImage? decodeImageFileInCurrentIsolate(
+    String path, {
+    int formatHint = 0,
+    int targetWidth = 0,
+  }) {
+    final lib = _openMainLib();
+    if (lib == null) return null;
+    final fn = _decodeImageFn ??= lib
+        .lookupFunction<_DecodeImageNative, _DecodeImageDart>(
+          'lime_decode_image_file',
+        );
+    final freeFn = _freeFn ??= lib.lookupFunction<_FreeNative, _FreeDart>(
+      'lime_free',
+    );
+    final wide = path.toNativeUtf16();
+    final outBgra = malloc<Pointer<Uint8>>();
+    final outW = malloc<Int32>();
+    final outH = malloc<Int32>();
+    final outNatW = malloc<Int32>();
+    final outNatH = malloc<Int32>();
+    outBgra.value = nullptr;
+    outW.value = 0;
+    outH.value = 0;
+    outNatW.value = 0;
+    outNatH.value = 0;
+    try {
+      final rc = fn(
+        wide,
+        formatHint,
+        targetWidth,
+        outBgra,
+        outW,
+        outH,
+        outNatW,
+        outNatH,
+      );
+      final ptr = outBgra.value;
+      final w = outW.value;
+      final h = outH.value;
+      final natW = outNatW.value;
+      final natH = outNatH.value;
+      if (rc != 1 || ptr == nullptr || w <= 0 || h <= 0) {
+        if (ptr != nullptr) freeFn(ptr.cast<Void>());
+        return null;
+      }
+      final byteCount = w * h * 4;
+      final copy = Uint8List.fromList(ptr.asTypedList(byteCount));
+      freeFn(ptr.cast<Void>());
+      return NativeDecodedImage(
+        bgra: copy,
+        width: w,
+        height: h,
+        naturalWidth: natW > 0 ? natW : w,
+        naturalHeight: natH > 0 ? natH : h,
+      );
+    } finally {
+      malloc.free(wide);
+      malloc.free(outBgra);
+      malloc.free(outW);
+      malloc.free(outH);
+      malloc.free(outNatW);
+      malloc.free(outNatH);
+    }
+  }
+
+  /// 在后台 Isolate 调用原生专业格式解码。
+  static Future<NativeDecodedImage?> decodeImageFile(
+    String path, {
+    int formatHint = 0,
+    int targetWidth = 0,
+  }) async {
+    final dll = resolveDllPath();
+    if (dll == null) return null;
+    final res = await Isolate.run(() {
+      final decoded = decodeImageFileInCurrentIsolate(
+        path,
+        formatHint: formatHint,
+        targetWidth: targetWidth,
+      );
+      if (decoded == null) return null;
+      return (
+        TransferableTypedData.fromList([decoded.bgra]),
+        decoded.width,
+        decoded.height,
+        decoded.naturalWidth,
+        decoded.naturalHeight,
+      );
+    });
+    if (res == null) return null;
+    return NativeDecodedImage(
+      bgra: res.$1.materialize().asUint8List(),
+      width: res.$2,
+      height: res.$3,
+      naturalWidth: res.$4,
+      naturalHeight: res.$5,
+    );
+  }
+
+  static Uint8List? pixOrientSync(
+    Uint8List src,
+    int width,
+    int height,
+    int code,
+  ) {
+    final lib = _openMainLib();
+    if (lib == null || width <= 0 || height <= 0) return null;
+    final byteCount = width * height * 4;
+    if (src.length < byteCount) return null;
+    final fn = _pixOrientFn ??= lib
+        .lookupFunction<_PixOrientNative, _PixOrientDart>('lime_pix_orient');
+    final inPtr = malloc<Uint8>(byteCount);
+    final outPtr = malloc<Uint8>(byteCount);
+    try {
+      inPtr.asTypedList(byteCount).setRange(0, byteCount, src);
+      if (fn(inPtr, width, height, code, outPtr) == 0) return null;
+      return Uint8List.fromList(outPtr.asTypedList(byteCount));
+    } finally {
+      malloc.free(inPtr);
+      malloc.free(outPtr);
+    }
+  }
+
+  static bool pixRgbaToBgraInPlaceSync(Uint8List data) {
+    final lib = _openMainLib();
+    final pixelCount = data.length >> 2;
+    if (lib == null || pixelCount <= 0) return false;
+    final byteCount = pixelCount * 4;
+    final fn = _pixRgbaToBgraFn ??= lib
+        .lookupFunction<_PixRgbaToBgraNative, _PixRgbaToBgraDart>(
+          'lime_pix_rgba_to_bgra',
+        );
+    final ptr = malloc<Uint8>(byteCount);
+    try {
+      final view = ptr.asTypedList(byteCount);
+      view.setRange(0, byteCount, data);
+      if (fn(ptr, pixelCount) == 0) return false;
+      data.setRange(0, byteCount, view);
+      return true;
+    } finally {
+      malloc.free(ptr);
+    }
+  }
+
+  static Uint8List? pixFlattenSync(Uint8List src, int pixelCount, int argb) {
+    final lib = _openMainLib();
+    if (lib == null || pixelCount <= 0) return null;
+    final byteCount = pixelCount * 4;
+    if (src.length < byteCount) return null;
+    final fn = _pixFlattenFn ??= lib
+        .lookupFunction<_PixFlattenNative, _PixFlattenDart>('lime_pix_flatten');
+    final inPtr = malloc<Uint8>(byteCount);
+    final outPtr = malloc<Uint8>(byteCount);
+    try {
+      inPtr.asTypedList(byteCount).setRange(0, byteCount, src);
+      if (fn(inPtr, pixelCount, argb & 0xFFFFFFFF, outPtr) == 0) return null;
+      return Uint8List.fromList(outPtr.asTypedList(byteCount));
+    } finally {
+      malloc.free(inPtr);
+      malloc.free(outPtr);
+    }
+  }
+
+  static Uint8List? pixUnpremultiplySync(Uint8List src, int pixelCount) {
+    final lib = _openMainLib();
+    if (lib == null || pixelCount <= 0) return null;
+    final byteCount = pixelCount * 4;
+    if (src.length < byteCount) return null;
+    final fn = _pixUnpremulFn ??= lib
+        .lookupFunction<_PixUnpremulNative, _PixUnpremulDart>(
+          'lime_pix_unpremultiply',
+        );
+    final inPtr = malloc<Uint8>(byteCount);
+    final outPtr = malloc<Uint8>(byteCount);
+    try {
+      inPtr.asTypedList(byteCount).setRange(0, byteCount, src);
+      if (fn(inPtr, pixelCount, outPtr) == 0) return null;
+      return Uint8List.fromList(outPtr.asTypedList(byteCount));
+    } finally {
+      malloc.free(inPtr);
+      malloc.free(outPtr);
+    }
+  }
+
+  static (int, int, int, int)? pixTrimBoundsSync(
+    Uint8List src,
+    int width,
+    int height,
+    int tolerance,
+    int padding,
+  ) {
+    final lib = _openMainLib();
+    if (lib == null || width <= 0 || height <= 0) return null;
+    final byteCount = width * height * 4;
+    if (src.length < byteCount) return null;
+    final fn = _pixTrimFn ??= lib.lookupFunction<_PixTrimNative, _PixTrimDart>(
+      'lime_pix_trim_bounds',
+    );
+    final inPtr = malloc<Uint8>(byteCount);
+    final outRect = malloc<Int32>(4);
+    try {
+      inPtr.asTypedList(byteCount).setRange(0, byteCount, src);
+      if (fn(inPtr, width, height, tolerance, padding, outRect) == 0) {
+        return null;
+      }
+      return (outRect[0], outRect[1], outRect[2], outRect[3]);
+    } finally {
+      malloc.free(inPtr);
+      malloc.free(outRect);
+    }
   }
 
   static List<NativeDirEntry>? _scanDirectorySync(

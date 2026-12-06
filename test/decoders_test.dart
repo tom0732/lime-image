@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:limeimage/core/win_native.dart';
 import 'package:limeimage/services/decoders/decoder_registry.dart';
 import 'package:limeimage/services/decoders/embedded_preview.dart';
 import 'package:limeimage/services/decoders/format_sniffer.dart';
@@ -300,6 +301,41 @@ void main() {
       // 内置 codec 至少应有 PNG / JPEG / TIFF
       final allExt = reg.wicCodecs.expand((c) => c.extensions).toSet();
       expect(allExt, containsAll(<String>['.png', '.tiff']));
+    }, skip: !Platform.isWindows);
+
+    test('Windows 上 win-native 无需 ffmpeg 即可在池内解码 PNM/QOI', () async {
+      if (!WinNative.isAvailable) return;
+      final dir = await Directory.systemTemp.createTemp('lime_dec_native_');
+      addTearDown(() => dir.existsSync() ? dir.deleteSync(recursive: true) : 0);
+
+      final ppm = File('${dir.path}/sample.ppm');
+      ppm.writeAsBytesSync([
+        ...'P6\n4 2\n255\n'.codeUnits,
+        for (var i = 0; i < 8; i++) ...[200, 100, 50],
+      ]);
+
+      final reg = DecoderRegistry(
+        ffmpegPath: '${dir.path}/nonexistent_ffmpeg.exe',
+        useIsolates: true,
+        isolateCount: 1,
+      );
+      addTearDown(reg.dispose);
+      await reg.probed;
+      expect(reg.nativeAvailable, isTrue);
+
+      final psdChain = reg.chainFor(ImageFormat.psd).map((d) => d.id).toList();
+      expect(psdChain.indexOf('embedded-preview'), 0);
+      expect(psdChain.contains('win-native'), isTrue);
+
+      final r = await reg.decode(
+        ppm.path,
+        const SniffResult(ImageFormat.pnm),
+        targetWidth: 0,
+      );
+      expect(r.decoderId, 'win-native');
+      expect((r.width, r.height), (4, 2));
+      expect(r.frames.first.sublist(0, 4), [50, 100, 200, 255]);
+      expect(reg.mainIsolateDecodes, 0);
     }, skip: !Platform.isWindows);
   });
 }

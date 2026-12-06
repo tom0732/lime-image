@@ -2,6 +2,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:limeimage/batch/engine/convert_engine.dart';
+import 'package:limeimage/batch/engine/pixels.dart';
 import 'package:limeimage/core/win_native.dart';
 import 'package:path/path.dart' as p;
 
@@ -71,6 +73,175 @@ Uint8List _minimalJpeg(int w, int h) {
   b.add([0x03, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
   b.add([0xFF, 0xD9]);
   return b.toBytes();
+}
+
+/// 构造最小未压缩 32bpp 顶向下 TGA（含 RGBA 像素）。
+Uint8List _minimalTga32(int w, int h, List<int> rgba) {
+  final out = BytesBuilder();
+  // Header 18 bytes: type=2 (true-color), top-left origin (0x28 = 8-bit alpha + top)
+  out.add([0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+  out.add([w & 0xFF, (w >> 8) & 0xFF, h & 0xFF, (h >> 8) & 0xFF]);
+  out.add([32, 0x28]);
+  for (var i = 0; i < w * h; i++) {
+    final r = rgba[i * 4];
+    final g = rgba[i * 4 + 1];
+    final b = rgba[i * 4 + 2];
+    final a = rgba[i * 4 + 3];
+    out.add([b, g, r, a]);
+  }
+  return out.toBytes();
+}
+
+/// 构造最小标准 4 通道 QOI（覆盖 RGBA + RUN + INDEX）。
+Uint8List _minimalQoi2x2() {
+  final out = BytesBuilder();
+  out.add('qoif'.codeUnits);
+  out.add([0, 0, 0, 2, 0, 0, 0, 2, 4, 0]);
+  // px0: RGBA(200, 100, 50, 128)
+  out.add([0xFF, 200, 100, 50, 128]);
+  // px1: RUN 1 (重复 px0)
+  out.add([0xC0]);
+  // px2: RGBA(10, 20, 30, 255)
+  out.add([0xFF, 10, 20, 30, 255]);
+  // px3: INDEX(px0)
+  final idx0 = (200 * 3 + 100 * 5 + 50 * 7 + 128 * 11) % 64;
+  out.add([idx0]);
+  out.add([0, 0, 0, 0, 0, 0, 0, 1]);
+  return out.toBytes();
+}
+
+/// 构造最小 Radiance HDR (2x2 未压缩 RGBE)。
+Uint8List _minimalHdr2x2() {
+  final out = BytesBuilder();
+  out.add('#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 2 +X 2\n'.codeUnits);
+  // 4 个像素 RGBE = (128, 200, 64, 129)
+  for (var i = 0; i < 4; i++) {
+    out.add([128, 200, 64, 129]);
+  }
+  return out.toBytes();
+}
+
+/// 构造最小未压缩 32-bit float OpenEXR (2x2 RGB)。
+Uint8List _minimalExr2x2() {
+  final hdr = BytesBuilder();
+  void addStr(BytesBuilder b, String s) {
+    b.add(s.codeUnits);
+    b.addByte(0);
+  }
+
+  void addI32(BytesBuilder b, int v) {
+    final bd = ByteData(4)..setInt32(0, v, Endian.little);
+    b.add(bd.buffer.asUint8List());
+  }
+
+  void addF32(BytesBuilder b, double v) {
+    final bd = ByteData(4)..setFloat32(0, v, Endian.little);
+    b.add(bd.buffer.asUint8List());
+  }
+
+  void addAttr(String name, String type, Uint8List val) {
+    addStr(hdr, name);
+    addStr(hdr, type);
+    addI32(hdr, val.length);
+    hdr.add(val);
+  }
+
+  hdr.add([0x76, 0x2F, 0x31, 0x01, 2, 0, 0, 0]);
+  final ch = BytesBuilder();
+  for (final c in ['B', 'G', 'R']) {
+    addStr(ch, c);
+    addI32(ch, 2); // FLOAT
+    ch.add([0, 0, 0, 0]);
+    addI32(ch, 1);
+    addI32(ch, 1);
+  }
+  ch.addByte(0);
+  addAttr('channels', 'chlist', ch.toBytes());
+  addAttr('compression', 'compression', Uint8List.fromList([0]));
+  final box = BytesBuilder();
+  addI32(box, 0);
+  addI32(box, 0);
+  addI32(box, 1);
+  addI32(box, 1);
+  final boxBytes = box.toBytes();
+  addAttr('dataWindow', 'box2i', boxBytes);
+  addAttr('displayWindow', 'box2i', boxBytes);
+  addAttr('lineOrder', 'lineOrder', Uint8List.fromList([0]));
+  final f1 = BytesBuilder();
+  addF32(f1, 1.0);
+  addAttr('pixelAspectRatio', 'float', f1.toBytes());
+  final v2 = BytesBuilder();
+  addF32(v2, 0.0);
+  addF32(v2, 0.0);
+  addAttr('screenWindowCenter', 'v2f', v2.toBytes());
+  addAttr('screenWindowWidth', 'float', f1.toBytes());
+  hdr.addByte(0);
+
+  final hdrBytes = hdr.toBytes();
+  const scanlineSize = 8 + 3 * 2 * 4;
+  final off0 = hdrBytes.length + 16;
+  final off1 = off0 + scanlineSize;
+  final out = BytesBuilder()..add(hdrBytes);
+  final offs = ByteData(16)
+    ..setUint64(0, off0, Endian.little)
+    ..setUint64(8, off1, Endian.little);
+  out.add(offs.buffer.asUint8List());
+
+  for (var y = 0; y < 2; y++) {
+    addI32(out, y);
+    addI32(out, 3 * 2 * 4);
+    for (final v in [0.5, 0.5, 1.5, 1.5, 1.0, 1.0]) {
+      addF32(out, v);
+    }
+  }
+  return out.toBytes();
+}
+
+/// 构造最小 2x2 8-bit RGB 未压缩合并图 PSD（无 8BIM 缩略图）。
+Uint8List _minimalPsd2x2(int r, int g, int b) {
+  final out = BytesBuilder();
+  void u16(int v) => out.add([(v >> 8) & 0xFF, v & 0xFF]);
+  void u32(int v) => out.add([
+    (v >> 24) & 0xFF,
+    (v >> 16) & 0xFF,
+    (v >> 8) & 0xFF,
+    v & 0xFF,
+  ]);
+  out.add('8BPS'.codeUnits);
+  u16(1);
+  out.add(List<int>.filled(6, 0));
+  u16(3); // RGB
+  u32(2); // h
+  u32(2); // w
+  u16(8); // depth
+  u16(3); // mode = RGB
+  u32(0); // ColorModeData
+  u32(0); // ImageResources
+  u32(0); // LayerAndMask
+  u16(0); // Raw compression
+  out.add([r, r, r, r, g, g, g, g, b, b, b, b]);
+  return out.toBytes();
+}
+
+Uint8List _minimalPpmP6(int w, int h, int r, int g, int b) {
+  final out = BytesBuilder();
+  out.add('P6\n$w $h\n255\n'.codeUnits);
+  for (var i = 0; i < w * h; i++) {
+    out.add([r, g, b]);
+  }
+  return out.toBytes();
+}
+
+Uint8List _minimalPamP7(int w, int h, int r, int g, int b, int a) {
+  final out = BytesBuilder();
+  final head =
+      'P7\nWIDTH $w\nHEIGHT $h\nDEPTH 4\nMAXVAL 255\n'
+      'TUPLTYPE RGB_ALPHA\nENDHDR\n';
+  out.add(head.codeUnits);
+  for (var i = 0; i < w * h; i++) {
+    out.add([r, g, b, a]);
+  }
+  return out.toBytes();
 }
 
 void main() {
@@ -233,5 +404,161 @@ void main() {
     } finally {
       await dir.delete(recursive: true);
     }
+  });
+
+  test('decodeImageFile decodes TGA/EXR/HDR/QOI/PNM/PSD and scales', () async {
+    if (!WinNative.isAvailable) return;
+    final dir = await Directory.systemTemp.createTemp('lime_native_dec_');
+    try {
+      final tga = File(p.join(dir.path, 'a.tga'));
+      final tgaPx = [200, 100, 50, 128, 200, 100, 50, 128];
+      tga.writeAsBytesSync(_minimalTga32(2, 1, tgaPx));
+      final dtga = await WinNative.decodeImageFile(tga.path, formatHint: 1);
+      expect(dtga, isNotNull);
+      expect((dtga!.width, dtga.height), (2, 1));
+      expect(dtga.bgra.sublist(0, 4), [25, 50, 100, 128]);
+
+      final qoi = File(p.join(dir.path, 'b.qoi'));
+      qoi.writeAsBytesSync(_minimalQoi2x2());
+      final dqoi = await WinNative.decodeImageFile(qoi.path, formatHint: 6);
+      expect(dqoi, isNotNull);
+      expect((dqoi!.width, dqoi.height), (2, 2));
+      expect(dqoi.bgra.sublist(0, 4), [25, 50, 100, 128]);
+      expect(dqoi.bgra.sublist(4, 8), [25, 50, 100, 128]);
+      expect(dqoi.bgra.sublist(8, 12), [30, 20, 10, 255]);
+      expect(dqoi.bgra.sublist(12, 16), [25, 50, 100, 128]);
+
+      final hdr = File(p.join(dir.path, 'c.hdr'));
+      hdr.writeAsBytesSync(_minimalHdr2x2());
+      final dhdr = await WinNative.decodeImageFile(hdr.path, formatHint: 3);
+      expect(dhdr, isNotNull);
+      expect((dhdr!.width, dhdr.height), (2, 2));
+      expect(dhdr.bgra[3], 255);
+      expect(dhdr.bgra[1], greaterThan(dhdr.bgra[0]));
+
+      final exr = File(p.join(dir.path, 'd.exr'));
+      exr.writeAsBytesSync(_minimalExr2x2());
+      final dexr = await WinNative.decodeImageFile(exr.path, formatHint: 2);
+      expect(dexr, isNotNull);
+      expect((dexr!.width, dexr.height), (2, 2));
+      expect(dexr.bgra[3], 255);
+      expect(dexr.bgra[1], greaterThan(dexr.bgra[0]));
+
+      final psd = File(p.join(dir.path, 'e.psd'));
+      psd.writeAsBytesSync(_minimalPsd2x2(180, 90, 45));
+      final dpsd = await WinNative.decodeImageFile(psd.path, formatHint: 4);
+      expect(dpsd, isNotNull);
+      expect((dpsd!.width, dpsd.height), (2, 2));
+      expect(dpsd.bgra.sublist(0, 4), [45, 90, 180, 255]);
+
+      final p3 = File(p.join(dir.path, 'f.ppm'));
+      p3.writeAsStringSync('P3\n# comment\n2 1\n255\n10 20 30 40 50 60\n');
+      final dp3 = await WinNative.decodeImageFile(p3.path, formatHint: 5);
+      expect(dp3, isNotNull);
+      expect((dp3!.width, dp3.height), (2, 1));
+      expect(dp3.bgra, [30, 20, 10, 255, 60, 50, 40, 255]);
+
+      final pam = File(p.join(dir.path, 'g.pam'));
+      pam.writeAsBytesSync(_minimalPamP7(2, 1, 200, 100, 50, 128));
+      final dpam = await WinNative.decodeImageFile(pam.path, formatHint: 5);
+      expect(dpam, isNotNull);
+      expect(dpam!.bgra.sublist(0, 4), [25, 50, 100, 128]);
+
+      final p6 = File(p.join(dir.path, 'h.ppm'));
+      p6.writeAsBytesSync(_minimalPpmP6(16, 8, 120, 80, 40));
+      final scaled = await WinNative.decodeImageFile(
+        p6.path,
+        formatHint: 5,
+        targetWidth: 8,
+      );
+      expect(scaled, isNotNull);
+      expect((scaled!.width, scaled.height), (8, 4));
+      expect((scaled.naturalWidth, scaled.naturalHeight), (16, 8));
+
+      final engine = ConvertEngine(ffmpegPath: p.join(dir.path, 'no_ff.exe'));
+      final src = await engine.load(qoi.path);
+      expect((src.pix.width, src.pix.height), (2, 2));
+      expect(src.pix.data.sublist(8, 12), [30, 20, 10, 255]);
+
+      final missing = p.join(dir.path, 'missing.qoi');
+      expect(await WinNative.decodeImageFile(missing), isNull);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
+
+  test('native pixel ops match Dart reference bit-for-bit', () {
+    if (!WinNative.isAvailable) return;
+    // 选素数尺寸 97x73 (= 7081 > 4096) 同时检验 32x32 分块余数与自动分派阈值
+    const w = 97;
+    const h = 73;
+    const n = w * h;
+    final raw = Uint8List(n * 4);
+    for (var i = 0; i < n; i++) {
+      final a = i % 256;
+      final r = ((i * 37) % 256) * a ~/ 255;
+      final g = ((i * 73 + 11) % 256) * a ~/ 255;
+      final b = ((i * 131 + 29) % 256) * a ~/ 255;
+      raw[i * 4] = b;
+      raw[i * 4 + 1] = g;
+      raw[i * 4 + 2] = r;
+      raw[i * 4 + 3] = a;
+    }
+    final pix = Pix(w, h, raw);
+
+    for (var code = 1; code <= 8; code++) {
+      final expected = orientDart(pix, code);
+      final actual = orient(pix, code);
+      expect((actual.width, actual.height), (expected.width, expected.height));
+      expect(actual.data, expected.data, reason: 'orient code=$code');
+    }
+
+    for (final bg in [0xFFFFFFFF, 0xFF123456, 0xFF000000]) {
+      final expected = flattenDart(pix, bg);
+      final actual = flatten(pix, bg);
+      expect(actual.data, expected.data, reason: 'flatten bg=$bg');
+    }
+
+    expect(unpremultiplied(pix), unpremultipliedDart(pix));
+
+    final swapA = Uint8List.fromList(raw);
+    final swapB = Uint8List.fromList(raw);
+    rgbaToBgraInPlace(swapA);
+    rgbaToBgraInPlaceDart(swapB);
+    expect(swapA, swapB);
+
+    // 构造四周留白 + 容差微扰边框的 97x73 图像验证 trimBounds
+    final bordered = Uint8List(n * 4);
+    for (var y = 0; y < h; y++) {
+      for (var x = 0; x < w; x++) {
+        final off = (y * w + x) * 4;
+        final inside = x >= 11 && x <= 82 && y >= 7 && y <= 61;
+        if (inside) {
+          bordered[off] = 20;
+          bordered[off + 1] = 40;
+          bordered[off + 2] = 220;
+          bordered[off + 3] = 255;
+        } else {
+          final jitter = (x == 0 && y == 0) ? 0 : ((x + y) % 3);
+          bordered[off] = 240 + jitter;
+          bordered[off + 1] = 240 + jitter;
+          bordered[off + 2] = 240 + jitter;
+          bordered[off + 3] = 255;
+        }
+      }
+    }
+    final bPix = Pix(w, h, bordered);
+    final r0 = trimBounds(bPix, 0, 0);
+    final d0 = trimBoundsDart(bPix, 0, 0);
+    expect((r0.x, r0.y, r0.w, r0.h), (d0.x, d0.y, d0.w, d0.h));
+
+    final r5 = trimBounds(bPix, 5, 3);
+    final d5 = trimBoundsDart(bPix, 5, 3);
+    expect((r5.x, r5.y, r5.w, r5.h), (d5.x, d5.y, d5.w, d5.h));
+    expect((r5.x, r5.y, r5.w, r5.h), (8, 4, 78, 61));
+
+    final solid = Pix.blank(w, h);
+    final rs = trimBounds(solid, 0, 0);
+    expect((rs.x, rs.y, rs.w, rs.h), (0, 0, w, h));
   });
 }

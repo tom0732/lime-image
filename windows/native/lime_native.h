@@ -73,6 +73,56 @@ int32_t lime_probe_image_sizes_batch(
     int32_t max_threads,
     int32_t* out_sizes);
 
+// 专业格式原生解码（TGA / OpenEXR / Radiance HDR / PSD 合成图 / PNM / QOI）。
+// format_hint: 0=自动嗅探, 1=TGA, 2=EXR, 3=HDR, 4=PSD, 5=PNM, 6=QOI。
+// target_width: >0 且小于原图宽时按比例降采样，<=0 输出原尺寸。
+// 输出 32bpp 预乘 BGRA，*out_bgra 由调用方通过 lime_free() 释放。
+// 返回：1 = 成功，0 = 不支持或解码失败，-1 = 参数错误。
+int32_t lime_decode_image_file(
+    const wchar_t* path,
+    int32_t format_hint,
+    int32_t target_width,
+    uint8_t** out_bgra,
+    int32_t* out_w,
+    int32_t* out_h,
+    int32_t* out_nat_w,
+    int32_t* out_nat_h);
+
+// 按 EXIF 方向码 (1..8) 重排 32bpp 像素（code>=5 时输出尺寸宽高互换）。
+int32_t lime_pix_orient(
+    const uint8_t* src,
+    int32_t width,
+    int32_t height,
+    int32_t code,
+    uint8_t* dst);
+
+// 原地交换 32bpp RGBA <-> BGRA 通道。
+int32_t lime_pix_rgba_to_bgra(
+    uint8_t* data,
+    uint32_t pixel_count);
+
+// 将 32bpp 预乘 BGRA 像素铺到不透明背景色 (0xAARRGGBB) 上。
+int32_t lime_pix_flatten(
+    const uint8_t* src,
+    uint32_t pixel_count,
+    uint32_t argb,
+    uint8_t* dst);
+
+// 将 32bpp 预乘 BGRA 像素转换为直通 Alpha（与 Dart 版整数舍入逐位一致）。
+int32_t lime_pix_unpremultiply(
+    const uint8_t* src,
+    uint32_t pixel_count,
+    uint8_t* dst);
+
+// 检测四周与左上角颜色容差范围内的纯色边，向 out_rect[4] 写入 x, y, w, h。
+int32_t lime_pix_trim_bounds(
+    const uint8_t* src,
+    int32_t width,
+    int32_t height,
+    int32_t tolerance,
+    int32_t padding,
+    int32_t* out_rect);
+
 #ifdef __cplusplus
 }
 #endif

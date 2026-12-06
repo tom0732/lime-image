@@ -3,10 +3,12 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../../core/win_native.dart';
 import '../../services/decoders/decoder.dart';
 import '../../services/decoders/ffmpeg_decoder.dart';
 import '../../services/decoders/format_sniffer.dart';
 import '../../services/decoders/wic_decoder.dart';
+import '../../services/decoders/win_native_decoder.dart';
 import '../convert_preset.dart';
 import 'exif_patch.dart';
 import 'ffmpeg_codec.dart';
@@ -155,6 +157,7 @@ class ConvertEngine {
   bool _ffmpegProbed = false;
 
   final WicDecoder _wic = WicDecoder();
+  final WinNativeDecoder _native = WinNativeDecoder();
 
   Future<String?> ffmpeg() async {
     if (!_ffmpegProbed) {
@@ -191,6 +194,15 @@ class ConvertEngine {
         );
       } catch (e) {
         lastError = e;
+      }
+      if (raw == null &&
+          WinNative.isAvailable &&
+          WinNativeDecoder.supportsFormat(sniff.format)) {
+        try {
+          raw = await _native.decode(path, targetWidth: 0);
+        } catch (e) {
+          lastError = e;
+        }
       }
     }
     if (raw == null) {

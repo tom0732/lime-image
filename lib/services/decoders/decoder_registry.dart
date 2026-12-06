@@ -8,6 +8,7 @@ import 'embedded_preview.dart';
 import 'ffmpeg_decoder.dart';
 import 'format_sniffer.dart';
 import 'wic_decoder.dart';
+import 'win_native_decoder.dart';
 
 /// 某个格式在本机的可用状态
 enum FormatSupport {
@@ -68,6 +69,7 @@ class DecoderRegistry {
     _all = [
       EmbeddedPreviewDecoder(),
       if (Platform.isWindows) WicDecoder(),
+      if (Platform.isWindows) WinNativeDecoder(),
       _ffmpeg,
     ]..sort((a, b) => a.priority.compareTo(b.priority));
   }
@@ -194,6 +196,7 @@ class DecoderRegistry {
 
   bool get ffmpegAvailable => _available.contains('ffmpeg');
   bool get wicAvailable => _available.contains('wic');
+  bool get nativeAvailable => _available.contains('win-native');
 
   /// 声称能处理 [fmt] 的解码器（已过滤掉本机不可用的）
   List<RawDecoder> chainFor(ImageFormat fmt) =>

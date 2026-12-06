@@ -1163,6 +1163,14 @@ class _SettingsPageState extends State<SettingsPage> {
         ImageFormat.psd,
         ImageFormat.raw,
       ], report),
+      _decoderBackend('Lime Native (C++)', reg.nativeAvailable, const [
+        ImageFormat.tga,
+        ImageFormat.exr,
+        ImageFormat.hdr,
+        ImageFormat.psd,
+        ImageFormat.pnm,
+        ImageFormat.qoi,
+      ], report),
       _decoderBackend('ffmpeg', reg.ffmpegAvailable, const [
         ImageFormat.psd,
         ImageFormat.tga,

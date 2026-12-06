@@ -9,6 +9,7 @@ import 'embedded_preview.dart';
 import 'ffmpeg_decoder.dart';
 import 'format_sniffer.dart';
 import 'wic_decoder.dart';
+import 'win_native_decoder.dart';
 
 /// 常驻 worker isolate 池。
 ///
@@ -352,6 +353,7 @@ Future<void> _workerMain(_WorkerInit init) async {
   final decoders = <RawDecoder>[
     EmbeddedPreviewDecoder(),
     if (Platform.isWindows) WicDecoder(),
+    if (Platform.isWindows) WinNativeDecoder(),
     ffmpeg,
   ]..sort((a, b) => a.priority.compareTo(b.priority));
 

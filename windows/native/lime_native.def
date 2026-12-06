@@ -11,3 +11,9 @@ EXPORTS
     lime_sort_natural_indices
     lime_get_shell_thumbnail
     lime_probe_image_sizes_batch
+    lime_decode_image_file
+    lime_pix_orient
+    lime_pix_rgba_to_bgra
+    lime_pix_flatten
+    lime_pix_unpremultiply
+    lime_pix_trim_bounds
