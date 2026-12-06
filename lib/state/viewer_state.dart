@@ -1131,10 +1131,7 @@ class ViewerState extends ChangeNotifier {
         (a.height - b.height).abs() < 0.5;
   }
 
-  void _scheduleWindowBounds(
-    Rect target, {
-    bool compensateZoomOrigin = false,
-  }) {
+  void _scheduleWindowBounds(Rect target, {bool compensateZoomOrigin = false}) {
     final prev = _windowBounds;
     if (_boundsNearEqual(prev, target)) {
       return;

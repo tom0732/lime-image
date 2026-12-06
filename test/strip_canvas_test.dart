@@ -286,10 +286,7 @@ void main() {
     final sceneBefore = state.stripTransform.toScene(focal);
     for (var i = 0; i < 3; i++) {
       await tester.sendEventToBinding(
-        const PointerScrollEvent(
-          position: focal,
-          scrollDelta: Offset(0, -120),
-        ),
+        const PointerScrollEvent(position: focal, scrollDelta: Offset(0, -120)),
       );
     }
     await tester.pump(const Duration(milliseconds: 16));
