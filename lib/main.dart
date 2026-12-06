@@ -30,14 +30,17 @@ Future<void> main(List<String> args) async {
     return runBatchMode(args.sublist(1));
   }
   PlatformOps.initChannel();
+  final bootstrap = await PlatformOps.getBootstrapInfo();
   _mark('binding ready');
 
   final settingsService = await SettingsService.load();
   final cfg = settingsService.settings;
   _mark('settings loaded (${settingsService.filePath})');
 
-  // 单实例：复用已有窗口
-  if (cfg.instanceMode == InstanceMode.reuse) {
+  // 单实例：Windows 已由 C++ wWinMain 提前用 Mutex + WM_COPYDATA 接管，
+  // 仅在未启用原生接管时回退到 Dart TCP 端口方案。
+  if (cfg.instanceMode == InstanceMode.reuse &&
+      !bootstrap.nativeSingleInstance) {
     final primary = await SingleInstance.acquire(
       args,
       onSecondInstance: (a) async {
@@ -74,11 +77,13 @@ Future<void> main(List<String> args) async {
   await windowManager.waitUntilReadyToShow(options, () async {
     _mark('readyToShow callback');
     if (savedBounds != null) {
-      await windowManager.setBounds(savedBounds);
+      if (!bootstrap.initialBoundsApplied) {
+        await windowManager.setBounds(savedBounds);
+      }
       if (cfg.savedMaximized && !cfg.startFullscreen) {
         await windowManager.maximize();
       }
-    } else {
+    } else if (!bootstrap.initialBoundsApplied) {
       await windowManager.setSize(Size(cfg.defaultWidth, cfg.defaultHeight));
       await windowManager.center();
     }
@@ -139,7 +144,9 @@ Future<void> main(List<String> args) async {
     images.warmUp();
     settingsService.startWatchingExternalChanges();
     await _applyDeferredWindowOptions(cfg);
-    if (savedBounds != null) await _ensureOnScreen(savedBounds);
+    if (savedBounds != null && !bootstrap.initialBoundsApplied) {
+      await _ensureOnScreen(savedBounds);
+    }
     _mark('deferred window setup done');
   });
 }

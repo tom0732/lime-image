@@ -149,6 +149,34 @@ bool Win32Window::Create(const std::wstring& title,
   return OnCreate();
 }
 
+bool Win32Window::CreatePhysical(const std::wstring& title,
+                                 int x,
+                                 int y,
+                                 int width,
+                                 int height,
+                                 COLORREF background_color) {
+  Destroy();
+
+  background_brush_ = ::CreateSolidBrush(background_color);
+  const wchar_t* window_class =
+      WindowClassRegistrar::GetInstance()->GetWindowClass();
+
+  HWND window = CreateWindow(
+      window_class, title.c_str(), WS_OVERLAPPEDWINDOW, x, y, width, height,
+      nullptr, nullptr, GetModuleHandle(nullptr), this);
+
+  if (!window) {
+    if (background_brush_) {
+      ::DeleteObject(background_brush_);
+      background_brush_ = nullptr;
+    }
+    return false;
+  }
+
+  UpdateTheme(window);
+  return OnCreate();
+}
+
 bool Win32Window::Show() {
   return ShowWindow(window_handle_, SW_SHOWNORMAL);
 }
@@ -213,6 +241,15 @@ Win32Window::MessageHandler(HWND hwnd,
       }
       return 0;
 
+    case WM_ERASEBKGND:
+      if (background_brush_ != nullptr) {
+        RECT rect;
+        ::GetClientRect(hwnd, &rect);
+        ::FillRect(reinterpret_cast<HDC>(wparam), &rect, background_brush_);
+        return 1;
+      }
+      break;
+
     case WM_DWMCOLORIZATIONCOLORCHANGED:
       UpdateTheme(hwnd);
       return 0;
@@ -227,6 +264,10 @@ void Win32Window::Destroy() {
   if (window_handle_) {
     DestroyWindow(window_handle_);
     window_handle_ = nullptr;
+  }
+  if (background_brush_) {
+    ::DeleteObject(background_brush_);
+    background_brush_ = nullptr;
   }
   if (g_active_window_count == 0) {
     WindowClassRegistrar::GetInstance()->UnregisterWindowClass();

@@ -8,7 +8,18 @@ import 'package:path/path.dart' as p;
 
 import 'win_native.dart';
 
-/// 与系统交互的杂项操作（回收站 / 文件管理器 / 单实例 / macOS 打开文件事件）
+/// 原生冷启动接管状态（Windows wWinMain 在 Flutter Engine 启动前完成单实例与建窗）。
+class NativeBootstrapInfo {
+  const NativeBootstrapInfo({
+    this.nativeSingleInstance = false,
+    this.initialBoundsApplied = false,
+  });
+
+  final bool nativeSingleInstance;
+  final bool initialBoundsApplied;
+}
+
+/// 与系统交互的杂项操作（回收站 / 文件管理器 / 单实例 / 原生打开文件事件）
 class PlatformOps {
   PlatformOps._();
 
@@ -31,14 +42,31 @@ class PlatformOps {
       }
       return null;
     });
-    // 启动早期原生侧缓存的待打开文件
-    if (Platform.isMacOS) {
+    // 启动早期原生侧缓存的待打开文件（Windows WM_COPYDATA / macOS Apple Event）
+    if (Platform.isWindows || Platform.isMacOS) {
       _channel
           .invokeMethod<List<Object?>>('consumePendingFiles')
           .then((v) {
             if (v != null) emitOpenFiles(v.cast<String>());
           })
           .catchError((_) => null);
+    }
+  }
+
+  /// 查询 C++ Runner 是否已完成原生单实例接管与初始建窗定位。
+  static Future<NativeBootstrapInfo> getBootstrapInfo() async {
+    if (!Platform.isWindows) return const NativeBootstrapInfo();
+    try {
+      final map = await _channel.invokeMapMethod<String, dynamic>(
+        'getBootstrapInfo',
+      );
+      if (map == null) return const NativeBootstrapInfo();
+      return NativeBootstrapInfo(
+        nativeSingleInstance: map['nativeSingleInstance'] == true,
+        initialBoundsApplied: map['initialBoundsApplied'] == true,
+      );
+    } catch (_) {
+      return const NativeBootstrapInfo();
     }
   }
 

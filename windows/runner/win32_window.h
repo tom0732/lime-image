@@ -36,6 +36,14 @@ class Win32Window {
   // |Show| is called. Returns true if the window was created successfully.
   bool Create(const std::wstring& title, const Point& origin, const Size& size);
 
+  // 直接按物理像素坐标与初始背景色创建窗口，避免冷启动时先按默认尺寸建窗再 resize 闪跳。
+  bool CreatePhysical(const std::wstring& title,
+                      int x,
+                      int y,
+                      int width,
+                      int height,
+                      COLORREF background_color);
+
   // Show the current window. Returns true if the window was successfully shown.
   bool Show();
 
@@ -97,6 +105,9 @@ class Win32Window {
 
   // window handle for hosted content.
   HWND child_content_ = nullptr;
+
+  // 背景画刷，用于 WM_ERASEBKGND 消除首帧前的白屏闪光。
+  HBRUSH background_brush_ = nullptr;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

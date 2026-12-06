@@ -22,6 +22,9 @@ const int kBatchPort = 47824;
 Future<void> runBatchMode(List<String> args) async {
   final paths = args.where((a) => !a.startsWith('--')).toList();
 
+  PlatformOps.initChannel();
+  final bootstrap = await PlatformOps.getBootstrapInfo();
+
   final settingsService = await SettingsService.load();
   final cfg = settingsService.settings;
   if (cfg.language == null) {
@@ -51,21 +54,27 @@ Future<void> runBatchMode(List<String> args) async {
     } catch (_) {}
   }
 
-  final primary = await SingleInstance.acquire(
-    args,
-    port: kBatchPort,
-    onSecondInstance: (a) {
-      final files = a.where((x) => !x.startsWith('--'));
-      if (state == null) {
-        early.addAll(files);
-        return;
-      }
-      pending.addAll(files);
-      flushTimer?.cancel();
-      flushTimer = Timer(const Duration(milliseconds: 250), flushPending);
-    },
-  );
-  if (!primary) exit(0);
+  void onIncoming(List<String> incoming) {
+    final files = incoming.where((x) => !x.startsWith('--'));
+    if (state == null) {
+      early.addAll(files);
+      return;
+    }
+    pending.addAll(files);
+    flushTimer?.cancel();
+    flushTimer = Timer(const Duration(milliseconds: 250), flushPending);
+  }
+
+  if (bootstrap.nativeSingleInstance) {
+    PlatformOps.openFileEvents.listen(onIncoming);
+  } else {
+    final primary = await SingleInstance.acquire(
+      args,
+      port: kBatchPort,
+      onSecondInstance: onIncoming,
+    );
+    if (!primary) exit(0);
+  }
 
   await windowManager.ensureInitialized();
   const options = WindowOptions(
@@ -75,8 +84,10 @@ Future<void> runBatchMode(List<String> args) async {
     windowButtonVisibility: false,
   );
   await windowManager.waitUntilReadyToShow(options, () async {
-    await windowManager.setSize(const Size(1440, 900));
-    await windowManager.center();
+    if (!bootstrap.initialBoundsApplied) {
+      await windowManager.setSize(const Size(1440, 900));
+      await windowManager.center();
+    }
     await windowManager.setTitle('Lime Image');
     await windowManager.show();
     await windowManager.focus();

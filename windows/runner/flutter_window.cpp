@@ -79,8 +79,10 @@ BOOL CALLBACK ApplyImeToChild(HWND child, LPARAM param) {
 
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project)
-    : project_(project) {}
+FlutterWindow::FlutterWindow(
+    const flutter::DartProject& project,
+    const lime_bootstrap::WindowLaunchPlan& launch_plan)
+    : project_(project), launch_plan_(launch_plan) {}
 
 FlutterWindow::~FlutterWindow() {}
 
@@ -101,6 +103,7 @@ bool FlutterWindow::OnCreate() {
   }
   RegisterPlugins(flutter_controller_->engine());
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
+  lime_bootstrap::MarkWindowRole(GetHandle(), launch_plan_.role);
   ::SetWindowSubclass(flutter_controller_->view()->GetNativeWindow(),
                       ResizeChildProc, 1,
                       reinterpret_cast<DWORD_PTR>(GetHandle()));
@@ -119,6 +122,22 @@ bool FlutterWindow::OnCreate() {
           }
           SetImeEnabled(enabled);
           result->Success();
+        } else if (call.method_name() == "consumePendingFiles") {
+          dart_channel_ready_ = true;
+          flutter::EncodableList list;
+          list.reserve(pending_files_.size());
+          for (const auto& f : pending_files_) {
+            list.emplace_back(f);
+          }
+          pending_files_.clear();
+          result->Success(flutter::EncodableValue(std::move(list)));
+        } else if (call.method_name() == "getBootstrapInfo") {
+          flutter::EncodableMap info;
+          info[flutter::EncodableValue("nativeSingleInstance")] =
+              flutter::EncodableValue(launch_plan_.native_single_instance);
+          info[flutter::EncodableValue("initialBoundsApplied")] =
+              flutter::EncodableValue(launch_plan_.initial_bounds_applied);
+          result->Success(flutter::EncodableValue(std::move(info)));
         } else {
           result->NotImplemented();
         }
@@ -140,6 +159,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (HWND hwnd = GetHandle()) {
+    ::RemovePropW(hwnd, lime_bootstrap::kRolePropName);
+  }
   if (channel_) {
     channel_->SetMethodCallHandler(nullptr);
     channel_ = nullptr;
@@ -155,6 +177,36 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == WM_COPYDATA) {
+    const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+    if (cds && cds->dwData == lime_bootstrap::kCopyDataOpenFiles) {
+      auto incoming = lime_bootstrap::DecodeCopyDataArgs(cds);
+      // 仅当窗口已显示时才在原生侧立刻恢复置前，避免在 Batch 初始化居中前闪现。
+      if (::IsWindowVisible(hwnd)) {
+        if (::IsIconic(hwnd)) {
+          ::ShowWindow(hwnd, SW_RESTORE);
+        }
+        ::SetForegroundWindow(hwnd);
+      }
+      if (!incoming.empty()) {
+        if (dart_channel_ready_ && channel_) {
+          flutter::EncodableList list;
+          list.reserve(incoming.size());
+          for (const auto& f : incoming) {
+            list.emplace_back(f);
+          }
+          channel_->InvokeMethod(
+              "openFiles",
+              std::make_unique<flutter::EncodableValue>(std::move(list)));
+        } else {
+          pending_files_.insert(pending_files_.end(), incoming.begin(),
+                                incoming.end());
+        }
+      }
+      return TRUE;
+    }
+  }
+
   if (message == WM_NCHITTEST) {
     const LRESULT hit = ResizeHitTest(hwnd, lparam);
     if (hit != HTCLIENT) return hit;
