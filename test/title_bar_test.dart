@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -14,6 +15,24 @@ import 'package:limeimage/ui/viewer_page.dart';
 import 'helpers/fs_retry.dart';
 
 class _Marks extends Fake implements MarksService {}
+
+DecodedImage _makeDecoded() {
+  final recorder = ui.PictureRecorder();
+  Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
+  final picture = recorder.endRecording();
+  final frame = picture.toImageSync(64, 64);
+  picture.dispose();
+  return DecodedImage(
+    path: 'sample.png',
+    naturalWidth: 64,
+    naturalHeight: 64,
+    decodedWidth: 64,
+    frames: [AnimFrame(frame, Duration.zero)],
+    orientation: 1,
+    fileBytes: 128,
+    truncatedFrames: false,
+  );
+}
 
 void main() {
   test('title hide delay defaults to 200ms, custom delays survive loading', () {
@@ -32,15 +51,17 @@ void main() {
       () => Directory.systemTemp.createTemp('lime-title-'),
     ))!;
     final service = await SettingsService.load(directory: dir);
+    final img = _makeDecoded();
     final state = ViewerState(
       settingsService: service,
       folder: FolderService(service.settings),
       images: ImageService(service.settings),
       marks: _Marks(),
-    );
+    )..image = img;
     addTearDown(() async {
       state.dispose();
       service.dispose();
+      img.dispose();
       await deleteTempDir(dir);
     });
     await tester.pumpWidget(MaterialApp(home: ViewerPage(state: state)));
