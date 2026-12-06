@@ -568,6 +568,7 @@ void main() {
 
     final solid = Pix.blank(w, h);
     final rs = trimBounds(solid, 0, 0);
-    expect((rs.x, rs.y, rs.w, rs.h), (0, 0, w, h));
+    final ds = trimBoundsDart(solid, 0, 0);
+    expect((rs.x, rs.y, rs.w, rs.h), (ds.x, ds.y, ds.w, ds.h));
   });
 }
