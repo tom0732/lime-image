@@ -130,12 +130,14 @@ Uint8List _minimalExr2x2() {
   }
 
   void addI32(BytesBuilder b, int v) {
-    final bd = ByteData(4)..setInt32(0, v, Endian.little);
+    final bd = ByteData(4);
+    bd.setInt32(0, v, Endian.little);
     b.add(bd.buffer.asUint8List());
   }
 
   void addF32(BytesBuilder b, double v) {
-    final bd = ByteData(4)..setFloat32(0, v, Endian.little);
+    final bd = ByteData(4);
+    bd.setFloat32(0, v, Endian.little);
     b.add(bd.buffer.asUint8List());
   }
 
@@ -181,10 +183,11 @@ Uint8List _minimalExr2x2() {
   const scanlineSize = 8 + 3 * 2 * 4;
   final off0 = hdrBytes.length + 16;
   final off1 = off0 + scanlineSize;
-  final out = BytesBuilder()..add(hdrBytes);
-  final offs = ByteData(16)
-    ..setUint64(0, off0, Endian.little)
-    ..setUint64(8, off1, Endian.little);
+  final out = BytesBuilder();
+  out.add(hdrBytes);
+  final offs = ByteData(16);
+  offs.setUint64(0, off0, Endian.little);
+  offs.setUint64(8, off1, Endian.little);
   out.add(offs.buffer.asUint8List());
 
   for (var y = 0; y < 2; y++) {
@@ -201,12 +204,10 @@ Uint8List _minimalExr2x2() {
 Uint8List _minimalPsd2x2(int r, int g, int b) {
   final out = BytesBuilder();
   void u16(int v) => out.add([(v >> 8) & 0xFF, v & 0xFF]);
-  void u32(int v) => out.add([
-    (v >> 24) & 0xFF,
-    (v >> 16) & 0xFF,
-    (v >> 8) & 0xFF,
-    v & 0xFF,
-  ]);
+  void u32(int v) {
+    out.add([(v >> 24) & 0xFF, (v >> 16) & 0xFF]);
+    out.add([(v >> 8) & 0xFF, v & 0xFF]);
+  }
   out.add('8BPS'.codeUnits);
   u16(1);
   out.add(List<int>.filled(6, 0));
@@ -234,10 +235,17 @@ Uint8List _minimalPpmP6(int w, int h, int r, int g, int b) {
 
 Uint8List _minimalPamP7(int w, int h, int r, int g, int b, int a) {
   final out = BytesBuilder();
-  final head =
-      'P7\nWIDTH $w\nHEIGHT $h\nDEPTH 4\nMAXVAL 255\n'
-      'TUPLTYPE RGB_ALPHA\nENDHDR\n';
-  out.add(head.codeUnits);
+  final lines = [
+    'P7',
+    'WIDTH $w',
+    'HEIGHT $h',
+    'DEPTH 4',
+    'MAXVAL 255',
+    'TUPLTYPE RGB_ALPHA',
+    'ENDHDR',
+    '',
+  ];
+  out.add(lines.join('\n').codeUnits);
   for (var i = 0; i < w * h; i++) {
     out.add([r, g, b, a]);
   }
