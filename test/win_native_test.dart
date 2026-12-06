@@ -85,9 +85,10 @@ void main() {
 
   test('moveToTrash returns false safely for missing file', () async {
     if (!WinNative.isAvailable) return;
+    final ts = DateTime.now().microsecondsSinceEpoch;
     final missing = p.join(
       Directory.systemTemp.path,
-      'limeimage_nonexistent_${DateTime.now().microsecondsSinceEpoch}.png',
+      'limeimage_nonexistent_$ts.png',
     );
     expect(await WinNative.moveToTrash(missing), isFalse);
   });
@@ -111,16 +112,17 @@ void main() {
     if (!WinNative.isAvailable) return;
     final dir = await Directory.systemTemp.createTemp('lime_native_scan_');
     try {
-      final sub = Directory(p.join(dir.path, 'sub'))..createSync();
-      final f1 = File(p.join(dir.path, 'a.png'))
-        ..writeAsBytesSync(_minimalPngHeader(10, 20));
-      final f2 = File(p.join(dir.path, 'b.jpg'))
-        ..writeAsBytesSync(_minimalJpeg(30, 40));
+      final sub = Directory(p.join(dir.path, 'sub'));
+      sub.createSync();
+      final f1 = File(p.join(dir.path, 'a.png'));
+      f1.writeAsBytesSync(_minimalPngHeader(10, 20));
+      final f2 = File(p.join(dir.path, 'b.jpg'));
+      f2.writeAsBytesSync(_minimalJpeg(30, 40));
       File(p.join(dir.path, 'note.txt')).writeAsStringSync('ignore');
       final hidden = File(p.join(dir.path, '.hidden.png'));
       hidden.writeAsBytesSync(_minimalPngHeader(5, 5));
-      final fSub = File(p.join(sub.path, 'c.bmp'))
-        ..writeAsBytesSync(_minimalBmp(4, 6));
+      final fSub = File(p.join(sub.path, 'c.bmp'));
+      fSub.writeAsBytesSync(_minimalBmp(4, 6));
 
       final flatOff = await WinNative.scanDirectory(
         dir.path,
@@ -130,11 +132,14 @@ void main() {
       );
       expect(flatOff, isNotNull);
       expect(flatOff!.length, 2);
-      final byPath = {for (final e in flatOff) p.basename(e.path): e};
-      expect(byPath.keys, containsAll(<String>['a.png', 'b.jpg']));
-      expect(byPath['a.png']!.size, f1.lengthSync());
-      expect(byPath['b.jpg']!.size, f2.lengthSync());
-      expect(byPath['a.png']!.modifiedMs, greaterThan(0));
+      final byName = <String, NativeDirEntry>{};
+      for (final e in flatOff) {
+        byName[p.basename(e.path)] = e;
+      }
+      expect(byName.keys, containsAll(<String>['a.png', 'b.jpg']));
+      expect(byName['a.png']!.size, f1.lengthSync());
+      expect(byName['b.jpg']!.size, f2.lengthSync());
+      expect(byName['a.png']!.modifiedMs, greaterThan(0));
 
       final recHidden = await WinNative.scanDirectory(
         dir.path,
@@ -158,16 +163,12 @@ void main() {
     final names = ['img10.jpg', 'img2.jpg', 'img1.jpg', 'a.png'];
     final ascIdx = WinNative.sortNaturalIndicesSync(names, ascending: true);
     expect(ascIdx, isNotNull);
-    expect(
-      ascIdx!.map((i) => names[i]).toList(),
-      ['a.png', 'img1.jpg', 'img2.jpg', 'img10.jpg'],
-    );
+    final actualAsc = ascIdx!.map((i) => names[i]).toList();
+    expect(actualAsc, ['a.png', 'img1.jpg', 'img2.jpg', 'img10.jpg']);
 
     final descIdx = WinNative.sortNaturalIndicesSync(names, ascending: false);
-    expect(
-      descIdx!.map((i) => names[i]).toList(),
-      ['img10.jpg', 'img2.jpg', 'img1.jpg', 'a.png'],
-    );
+    final actualDesc = descIdx!.map((i) => names[i]).toList();
+    expect(actualDesc, ['img10.jpg', 'img2.jpg', 'img1.jpg', 'a.png']);
 
     final large = List<String>.generate(300, (i) => 'page_${300 - i}.png');
     final largeIdx = await WinNative.sortNaturalIndices(large, ascending: true);
@@ -181,26 +182,20 @@ void main() {
     if (!WinNative.isAvailable) return;
     final dir = await Directory.systemTemp.createTemp('lime_native_probe_');
     try {
-      final png = File(p.join(dir.path, '1.png'))
-        ..writeAsBytesSync(_minimalPngHeader(17, 29));
-      final gif = File(p.join(dir.path, '2.gif'))
-        ..writeAsBytesSync(_minimalGifHeader(12, 34));
-      final bmp = File(p.join(dir.path, '3.bmp'))
-        ..writeAsBytesSync(_minimalBmp(8, 14));
-      final jpg = File(p.join(dir.path, '4.jpg'))
-        ..writeAsBytesSync(_minimalJpeg(64, 48));
-      final bad = File(p.join(dir.path, '5.png'))
-        ..writeAsBytesSync([1, 2, 3, 4]);
+      final png = File(p.join(dir.path, '1.png'));
+      png.writeAsBytesSync(_minimalPngHeader(17, 29));
+      final gif = File(p.join(dir.path, '2.gif'));
+      gif.writeAsBytesSync(_minimalGifHeader(12, 34));
+      final bmp = File(p.join(dir.path, '3.bmp'));
+      bmp.writeAsBytesSync(_minimalBmp(8, 14));
+      final jpg = File(p.join(dir.path, '4.jpg'));
+      jpg.writeAsBytesSync(_minimalJpeg(64, 48));
+      final bad = File(p.join(dir.path, '5.png'));
+      bad.writeAsBytesSync([1, 2, 3, 4]);
       final missing = p.join(dir.path, 'missing.png');
 
-      final sizes = await WinNative.probeImageSizesBatch([
-        png.path,
-        gif.path,
-        bmp.path,
-        jpg.path,
-        bad.path,
-        missing,
-      ]);
+      final paths = [png.path, gif.path, bmp.path, jpg.path, bad.path, missing];
+      final sizes = await WinNative.probeImageSizesBatch(paths);
       expect(sizes, [(17, 29), (12, 34), (8, 14), (64, 48), (0, 0), (0, 0)]);
     } finally {
       await dir.delete(recursive: true);
@@ -209,19 +204,22 @@ void main() {
 
   test('getShellThumbnail handles cache misses safely', () async {
     if (!WinNative.isAvailable) return;
+    final ts = DateTime.now().microsecondsSinceEpoch;
     final missing = p.join(
       Directory.systemTemp.path,
-      'limeimage_thumb_missing_${DateTime.now().microsecondsSinceEpoch}.png',
+      'limeimage_thumb_missing_$ts.png',
     );
-    expect(
-      await WinNative.getShellThumbnail(missing, 128, cacheOnly: true),
-      isNull,
+    final miss = await WinNative.getShellThumbnail(
+      missing,
+      128,
+      cacheOnly: true,
     );
+    expect(miss, isNull);
 
     final dir = await Directory.systemTemp.createTemp('lime_native_thumb_');
     try {
-      final bmp = File(p.join(dir.path, 's.bmp'))
-        ..writeAsBytesSync(_minimalBmp(32, 32));
+      final bmp = File(p.join(dir.path, 's.bmp'));
+      bmp.writeAsBytesSync(_minimalBmp(32, 32));
       final res = await WinNative.getShellThumbnail(
         bmp.path,
         128,
