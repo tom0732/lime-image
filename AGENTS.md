@@ -22,19 +22,19 @@
 - **边界提醒**：上述免确认推送仅适用于常规代码修改后的普通 `git push`。若涉及破坏性 Git 操作（如 `git push --force`、`git reset --hard`）或推送 `v*` 发版标签（会触发 `release.yml` 创建 Draft Release），仍需先向用户确认。
 
 ### 3. 推送后使用 `gh` 命令跟踪 GitHub Actions 云端编译状态
-- 每次 `git push` 之后，必须使用 GitHub CLI（`gh`）跟踪对应的 GitHub Actions 运行状态，直到云端流水线执行完毕并确认结果：
+- 每次 `git push` 之后，必须使用 GitHub CLI（`gh`）跟踪对应的 GitHub Actions 运行状态，直到云端流水线执行完毕并确认结果（若仓库存在 `upstream` 远程，命令需带 `-R tom0732/lime-image`）：
   - 查看最新触发的工作流运行记录：
     ```powershell
-    gh run list --limit 5
+    gh run list -R tom0732/lime-image --limit 5
     ```
   - 实时等待并跟踪指定 run 的执行结果：
     ```powershell
-    gh run watch <run-id> --exit-status
+    gh run watch <run-id> -R tom0732/lime-image --exit-status
     ```
   - 查看运行概况或拉取失败步骤日志：
     ```powershell
-    gh run view <run-id>
-    gh run view <run-id> --log-failed
+    gh run view <run-id> -R tom0732/lime-image
+    gh run view <run-id> -R tom0732/lime-image --log-failed
     ```
 - 若云端检查（格式化、静态分析、单元测试或 Windows/Linux/macOS 任一平台构建）失败：
   - 使用 `gh run view <run-id> --log-failed` 查看具体报错；
@@ -67,10 +67,7 @@
 1. **Flutter 版本锁定**：`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 均锁定 `FLUTTER_VERSION: '3.47.2'`（3.48 起 `material.dart` 废弃标记会导致 `flutter analyze` 失败），非明确需求勿随意修改。
 2. **`ci.yml` 质量门禁**：
    - `push` 到 `main`/`master`、PR 或手动触发；
-   - `analyze` 任务（`ubuntu-latest`）：`flutter pub get` → `dart format --output=none --set-exit-if-changed lib test tool` → `flutter analyze` → `flutter test`；
-   - `build-check` 矩阵：`windows-latest`、`ubuntu-22.04`、`macos-15` 分别执行 `flutter build <target> --release`。
+   - `windows` 任务（`windows-latest`）：`flutter pub get` → `dart format --output=none --set-exit-if-changed lib test tool` → `flutter analyze` → `flutter build windows --release` → `flutter test`（传入 `LIME_NATIVE_DLL` 实测原生 FFI）。
 3. **`release.yml` 打包发布**：
-   - 推送 `main` 分支、`v*` 标签或手动 `workflow_dispatch` 触发，三平台自动编译打包并上传至 Artifacts；仅 `v*` 标签触发时额外创建 **Draft Release**；
-   - **Windows 布局不可破坏**：`setup.bat` 必须保持纯 ASCII 且与 `lime-image.exe`、`lime_thumb.dll` 同级，`assoc/` 在其旁；修改 `packaging/windows/` 路径时必须同步更新 `release.yml`；
-   - **Linux 兼容性**：构建环境固定在 `ubuntu-22.04`（保证 glibc 2.35 兼容下限），打包时动态生成免 root 的 `install.sh`；
-   - **macOS 产物**：在 `macos-15`（Apple Silicon）构建并执行 ad-hoc 签名，产出 `.dmg` 与 `.zip`。
+   - 推送 `main` 分支、`v*` 标签或手动 `workflow_dispatch` 触发，自动编译 Windows 绿色便携版并直接上传发布目录至 Artifacts（下载即为单层 `.zip`，解压一次即可用）；仅 `v*` 标签触发时额外打包 `.zip` 创建 **Draft Release**；
+   - **Windows 布局不可破坏**：`setup.bat` 必须保持纯 ASCII 且与 `lime-image.exe`、`lime_thumb.dll`、`lime_native.dll` 同级，`assoc/` 在其旁；修改 `packaging/windows/` 路径时必须同步更新 `release.yml`。

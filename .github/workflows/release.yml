@@ -83,16 +83,10 @@ jobs:
           if (-not (Test-Path "$out/setup.bat")) { throw "缺少 setup.bat" }
           if (-not (Test-Path "$out/assoc/setup.ps1")) { throw "缺少 assoc/setup.ps1" }
 
-      - name: 打包 zip
-        shell: pwsh
-        run: |
-          $name = "${{ env.APP_NAME }}-${{ needs.meta.outputs.version }}-windows-x64"
-          Compress-Archive -Path "dist/$name/*" -DestinationPath "dist/$name.zip" -Force
-
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-x64
-          path: dist/*.zip
+          name: ${{ env.APP_NAME }}-${{ needs.meta.outputs.version }}-windows-x64
+          path: dist/${{ env.APP_NAME }}-${{ needs.meta.outputs.version }}-windows-x64
           if-no-files-found: error
 
   # ---------------------------------------------------------------- release
@@ -104,7 +98,11 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - run: find artifacts -type f | sort
+      - name: 打包 Release zip
+        run: |
+          NAME="${APP_NAME}-${{ needs.meta.outputs.version }}-windows-x64"
+          (cd "artifacts/$NAME" && zip -r "../$NAME.zip" .)
+          ls -lh "artifacts/$NAME.zip"
 
       - uses: softprops/action-gh-release@v2
         with:
@@ -113,7 +111,7 @@ jobs:
           draft: true
           generate_release_notes: true
           files: |
-            artifacts/**/*.zip
+            artifacts/*.zip
           body: |
             ## 下载
 
