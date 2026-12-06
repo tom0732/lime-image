@@ -234,6 +234,7 @@ class ViewerState extends ChangeNotifier {
       return;
     }
     final gen = ++_generation;
+    images.cancelPrefetch();
     _exifDebounce?.cancel();
     metadata.cancel();
     exifData = null;
@@ -303,9 +304,14 @@ class ViewerState extends ChangeNotifier {
     return folder.entries[i].path;
   }
 
+  int _navDirection = 1;
+
   void _prefetchNeighbors() {
     if (settings.prefetchCount <= 0) return;
-    final list = folder.neighbors(settings.prefetchCount);
+    final list = folder.neighbors(
+      settings.prefetchCount,
+      direction: _navDirection,
+    );
     images.prefetch(list, targetDecodeWidth);
   }
 
@@ -763,6 +769,7 @@ class ViewerState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> navigate(int delta) async {
     if (folder.isEmpty) return;
+    _navDirection = delta < 0 ? -1 : 1;
     final step = mode == ViewMode.doublePage ? delta * 2 : delta;
     if (!folder.step(step)) return;
     clearToast();
@@ -775,6 +782,7 @@ class ViewerState extends ChangeNotifier {
 
   Future<void> navigateSingle(int delta) async {
     if (folder.isEmpty) return;
+    _navDirection = delta < 0 ? -1 : 1;
     if (!folder.step(delta)) return;
     clearToast();
     await reload();
@@ -783,7 +791,9 @@ class ViewerState extends ChangeNotifier {
   }
 
   Future<void> goToIndex(int i) async {
+    final prev = folder.index;
     if (!folder.goTo(i)) return;
+    _navDirection = folder.index < prev ? -1 : 1;
     clearToast();
     await reload();
     if (mode == ViewMode.comic) _scrollToCurrentInComic();

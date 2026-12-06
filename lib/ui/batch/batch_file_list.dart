@@ -443,7 +443,8 @@ class _Thumb extends StatefulWidget {
 }
 
 class _ThumbState extends State<_Thumb> {
-  DecodedImage? _img;
+  ThumbImage? _thumb;
+  ThumbCancelToken? _token;
 
   @override
   void initState() {
@@ -455,40 +456,58 @@ class _ThumbState extends State<_Thumb> {
   void didUpdateWidget(_Thumb old) {
     super.didUpdateWidget(old);
     if (old.path != widget.path) {
-      _img = null;
+      _token?.cancel();
+      _token = null;
+      _thumb = null;
       _load();
     }
   }
 
+  @override
+  void dispose() {
+    _token?.cancel();
+    _token = null;
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    _token?.cancel();
     final path = widget.path;
-    _img = widget.images.cached(path);
-    if (_img != null) return;
+    _thumb = widget.images.cachedThumbnail(path, minSize: 64);
+    if (_thumb != null) return;
+    final token = ThumbCancelToken();
+    _token = token;
     try {
-      final img = await widget.images.load(path, targetWidth: 64);
-      if (mounted && widget.path == path) setState(() => _img = img);
+      final thumb = await widget.images.loadThumbnail(
+        path,
+        64,
+        cancelToken: token,
+      );
+      if (mounted && widget.path == path && !token.isCancelled) {
+        setState(() => _thumb = thumb);
+      }
     } catch (_) {}
   }
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final img = _img;
+    final thumb = _thumb;
     Widget child;
-    if (img == null || img.disposed) {
+    if (thumb == null || thumb.disposed) {
       child = ColoredBox(
         color: scheme.surfaceContainerHighest.withValues(alpha: 0.5),
       );
     } else {
       child = RotatedBox(
-        quarterTurns: switch (img.orientation) {
+        quarterTurns: switch (thumb.orientation) {
           6 || 5 => 1,
           3 || 4 => 2,
           8 || 7 => 3,
           _ => 0,
         },
         child: RawImage(
-          image: img.image,
+          image: thumb.image,
           fit: BoxFit.cover,
           filterQuality: FilterQuality.low,
         ),

@@ -6,6 +6,8 @@ project(lime_native LANGUAGES CXX)
 
 add_library(lime_native SHARED
   "shell_ops.cpp"
+  "dir_scan.cpp"
+  "shell_thumb.cpp"
   "lime_native.def"
 )
 

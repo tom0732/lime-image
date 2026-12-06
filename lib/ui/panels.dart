@@ -28,13 +28,20 @@ class Thumb extends StatefulWidget {
 }
 
 class _ThumbState extends State<Thumb> {
-  DecodedImage? _img;
+  ThumbImage? _thumb;
+  ThumbCancelToken? _token;
+
+  int get _targetPx =>
+      (widget.size * widget.state.devicePixelRatio).round().clamp(16, 512);
 
   @override
   void initState() {
     super.initState();
-    _img = widget.state.images.cached(widget.path);
-    if (_img == null) _load();
+    _thumb = widget.state.images.cachedThumbnail(
+      widget.path,
+      minSize: _targetPx,
+    );
+    if (_thumb == null) _load();
   }
 
   @override
@@ -42,28 +49,46 @@ class _ThumbState extends State<Thumb> {
     super.didUpdateWidget(old);
     // 列表换了（排序 / 平铺 / 过滤）同一个格子会被复用来显示别的图
     if (old.path != widget.path) {
-      _img = widget.state.images.cached(widget.path);
-      if (_img == null) _load();
+      _token?.cancel();
+      _token = null;
+      _thumb = widget.state.images.cachedThumbnail(
+        widget.path,
+        minSize: _targetPx,
+      );
+      if (_thumb == null) _load();
     }
   }
 
+  @override
+  void dispose() {
+    _token?.cancel();
+    _token = null;
+    super.dispose();
+  }
+
   Future<void> _load() async {
+    _token?.cancel();
     final path = widget.path;
+    final token = ThumbCancelToken();
+    _token = token;
     try {
-      final img = await widget.state.images.load(
+      final thumb = await widget.state.images.loadThumbnail(
         path,
-        targetWidth: (widget.size * widget.state.devicePixelRatio).round(),
+        _targetPx,
+        cancelToken: token,
       );
-      if (mounted && widget.path == path) setState(() => _img = img);
+      if (mounted && widget.path == path && !token.isCancelled) {
+        setState(() => _thumb = thumb);
+      }
     } catch (_) {}
   }
 
   @override
   Widget build(BuildContext context) {
-    final img = _img;
-    if (img == null || img.disposed) {
-      if (img != null && img.disposed) {
-        _img = null;
+    final thumb = _thumb;
+    if (thumb == null || thumb.disposed) {
+      if (thumb != null && thumb.disposed) {
+        _thumb = null;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _load();
         });
@@ -73,11 +98,19 @@ class _ThumbState extends State<Thumb> {
             .withValues(alpha: 0.4),
       );
     }
-    return RawImage(
-      image: img.frames.first.image,
+    final raw = RawImage(
+      image: thumb.image,
       fit: BoxFit.cover,
       filterQuality: FilterQuality.low,
     );
+    final quarter = switch (thumb.orientation) {
+      6 || 5 => 1,
+      3 || 4 => 2,
+      8 || 7 => 3,
+      _ => 0,
+    };
+    if (quarter == 0) return raw;
+    return RotatedBox(quarterTurns: quarter, child: raw);
   }
 }
 

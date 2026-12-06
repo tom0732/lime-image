@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:watcher/watcher.dart';
 
 import '../core/utils.dart';
+import '../core/win_native.dart';
 import '../models/enums.dart';
 import '../models/settings.dart';
 
@@ -64,6 +65,7 @@ class FolderService extends ChangeNotifier {
   /// 文件夹平铺：把 [directory] 及其所有子文件夹里的图片摊成一个列表
   bool flat = false;
   int _loadGen = 0;
+  int _sortGen = 0;
 
   StreamSubscription<WatchEvent>? _watchSub;
   Timer? _watchDebounce;
@@ -144,6 +146,63 @@ class FolderService extends ChangeNotifier {
     if (!recursive) archivePath = null;
     notifyListeners();
 
+    final found = await _scanEntries(dir, recursive: recursive);
+    // 扫描期间又发起了新的加载（比如快速切换平铺），丢弃旧结果
+    if (gen != _loadGen) return;
+
+    entries = found;
+    if (_sortNeedsStat && entries.any((e) => !e.hasStat)) {
+      await _ensureStats();
+    }
+    if (gen != _loadGen) return;
+    await _applySortAsync();
+    if (gen != _loadGen) return;
+    // 只看标记项时重新扫描（刷新 / 平铺切换）也要保持过滤
+    if (markedOnly && _markSet != null) {
+      _unfiltered = entries;
+      entries = entries.where((e) => _markSet!.contains(e.path)).toList();
+    }
+    if (select != null) {
+      index = entries.indexWhere((e) => p.equals(e.path, select));
+      if (index < 0 && !markedOnly && await File(select).exists()) {
+        // 扩展名不在支持列表里，也允许单独打开
+        entries.insert(0, FileEntry(select));
+        index = 0;
+      }
+    } else {
+      index = entries.isEmpty ? -1 : 0;
+    }
+    loading = false;
+    _startWatching();
+    notifyListeners();
+  }
+
+  Future<List<FileEntry>> _scanEntries(
+    String dir, {
+    required bool recursive,
+  }) async {
+    if (WinNative.isAvailable) {
+      final allowed = settings.hideUndecodableFiles
+          ? kKnownImageExtensions.intersection(decodableExtensions)
+          : kKnownImageExtensions;
+      final nativeEntries = await WinNative.scanDirectory(
+        dir,
+        recursive: recursive,
+        includeHidden: settings.includeHidden,
+        extensions: allowed,
+      );
+      if (nativeEntries != null) {
+        return [
+          for (final e in nativeEntries)
+            FileEntry(
+              e.path,
+              e.size,
+              DateTime.fromMillisecondsSinceEpoch(e.modifiedMs),
+            ),
+        ];
+      }
+    }
+
     final found = <FileEntry>[];
     try {
       final d = Directory(dir);
@@ -165,31 +224,7 @@ class FolderService extends ChangeNotifier {
     } catch (e) {
       debugPrint('[lime image] 目录扫描失败: $e');
     }
-    // 扫描期间又发起了新的加载（比如快速切换平铺），丢弃旧结果
-    if (gen != _loadGen) return;
-
-    entries = found;
-    if (_sortNeedsStat) await _ensureStats();
-    if (gen != _loadGen) return;
-    _applySort();
-    // 只看标记项时重新扫描（刷新 / 平铺切换）也要保持过滤
-    if (markedOnly && _markSet != null) {
-      _unfiltered = entries;
-      entries = entries.where((e) => _markSet!.contains(e.path)).toList();
-    }
-    if (select != null) {
-      index = entries.indexWhere((e) => p.equals(e.path, select));
-      if (index < 0 && !markedOnly && await File(select).exists()) {
-        // 扩展名不在支持列表里，也允许单独打开
-        entries.insert(0, FileEntry(select));
-        index = 0;
-      }
-    } else {
-      index = entries.isEmpty ? -1 : 0;
-    }
-    loading = false;
-    _startWatching();
-    notifyListeners();
+    return found;
   }
 
   Future<void> refresh() async {
@@ -286,25 +321,152 @@ class FolderService extends ChangeNotifier {
   }
 
   void _resortKeepingCurrent() {
-    // 按时间/大小排时先把 stat 补齐（异步），否则比较器里会触发成千上万次同步 stat
-    if (_sortNeedsStat && entries.any((e) => !e.hasStat)) {
-      _ensureStats().then((_) => _resortKeepingCurrent());
+    final sortGen = ++_sortGen;
+    final loadGen = _loadGen;
+    final needsAsyncStat = _sortNeedsStat && entries.any((e) => !e.hasStat);
+    final needsAsyncNativeSort =
+        settings.sortField == SortField.name &&
+        settings.naturalSort &&
+        WinNative.isAvailable &&
+        entries.length > 256;
+    if (!needsAsyncStat && !needsAsyncNativeSort) {
+      final keep = currentPath;
+      _applySortSync();
+      if (keep != null) index = entries.indexWhere((e) => e.path == keep);
+      if (index < 0) index = entries.isEmpty ? -1 : 0;
+      notifyListeners();
       return;
     }
+    unawaited(_resortKeepingCurrentAsync(sortGen, loadGen));
+  }
+
+  Future<void> _resortKeepingCurrentAsync(int sortGen, int loadGen) async {
+    // 按时间/大小排时先把 stat 补齐（异步），否则比较器里会触发成千上万次同步 stat
+    if (_sortNeedsStat && entries.any((e) => !e.hasStat)) {
+      await _ensureStats();
+      if (sortGen != _sortGen || loadGen != _loadGen) return;
+    }
     final keep = currentPath;
-    _applySort();
+    await _applySortAsync();
+    if (sortGen != _sortGen || loadGen != _loadGen) return;
     if (keep != null) index = entries.indexWhere((e) => e.path == keep);
     if (index < 0) index = entries.isEmpty ? -1 : 0;
     notifyListeners();
   }
 
-  void _applySort() {
+  int _compareNames(String a, String b) {
+    if (!settings.naturalSort) {
+      return a.toLowerCase().compareTo(b.toLowerCase());
+    }
+    if (WinNative.isAvailable) {
+      final cmp = WinNative.naturalCompareSync(a, b);
+      if (cmp != null) return cmp;
+    }
+    return naturalCompare(a, b);
+  }
+
+  Future<void> _applySortAsync() async {
+    if (settings.sortField == SortField.name &&
+        settings.naturalSort &&
+        WinNative.isAvailable &&
+        entries.length > 256) {
+      final asc = settings.sortAscending;
+      if (flat) {
+        await _sortFlatNaturalAsync(asc);
+      } else {
+        final names = [for (final e in entries) e.name];
+        final order = await WinNative.sortNaturalIndices(names, ascending: asc);
+        if (order != null && order.length == entries.length) {
+          entries = [for (final i in order) entries[i]];
+          return;
+        }
+      }
+    }
+    _applySortSync();
+  }
+
+  Future<void> _sortFlatNaturalAsync(bool ascending) async {
+    final groups = <String, List<FileEntry>>{};
+    for (final e in entries) {
+      groups.putIfAbsent(relativeDir(e.path), () => <FileEntry>[]).add(e);
+    }
+    final rootGroup = groups.remove('');
+    final dirKeys = groups.keys.toList();
+    if (dirKeys.length > 1) {
+      final order = await WinNative.sortNaturalIndices(
+        dirKeys,
+        ascending: ascending,
+      );
+      if (order != null && order.length == dirKeys.length) {
+        final sortedKeys = [for (final i in order) dirKeys[i]];
+        dirKeys
+          ..clear()
+          ..addAll(sortedKeys);
+      } else {
+        final sign = ascending ? 1 : -1;
+        dirKeys.sort((a, b) => sign * _compareNames(a, b));
+      }
+    }
+
+    final sorted = <FileEntry>[];
+    Future<void> appendGroup(List<FileEntry> list) async {
+      if (list.length > 256) {
+        final order = await WinNative.sortNaturalIndices(
+          [for (final e in list) e.name],
+          ascending: ascending,
+        );
+        if (order != null && order.length == list.length) {
+          for (final i in order) {
+            sorted.add(list[i]);
+          }
+          return;
+        }
+      } else if (list.length > 1) {
+        final order = WinNative.sortNaturalIndicesSync(
+          [for (final e in list) e.name],
+          ascending: ascending,
+        );
+        if (order != null && order.length == list.length) {
+          for (final i in order) {
+            sorted.add(list[i]);
+          }
+          return;
+        }
+      }
+      final sign = ascending ? 1 : -1;
+      list.sort((a, b) => sign * _compareNames(a.name, b.name));
+      sorted.addAll(list);
+    }
+
+    if (ascending && rootGroup != null) {
+      await appendGroup(rootGroup);
+    }
+    for (final k in dirKeys) {
+      await appendGroup(groups[k]!);
+    }
+    if (!ascending && rootGroup != null) {
+      await appendGroup(rootGroup);
+    }
+    entries = sorted;
+  }
+
+  void _applySortSync() {
     final asc = settings.sortAscending ? 1 : -1;
-    int cmp(String a, String b) => settings.naturalSort
-        ? naturalCompare(a, b)
-        : a.toLowerCase().compareTo(b.toLowerCase());
     switch (settings.sortField) {
       case SortField.name:
+        if (settings.naturalSort &&
+            WinNative.isAvailable &&
+            !flat &&
+            entries.length > 1) {
+          final order = WinNative.sortNaturalIndicesSync(
+            [for (final e in entries) e.name],
+            ascending: settings.sortAscending,
+          );
+          if (order != null && order.length == entries.length) {
+            entries = [for (final i in order) entries[i]];
+            return;
+          }
+        }
         if (flat) {
           // 平铺：先按所在子文件夹分组（根目录的图排最前），组内再按文件名
           final dirs = {for (final e in entries) e.path: relativeDir(e.path)};
@@ -313,12 +475,12 @@ class FolderService extends ChangeNotifier {
             if (da != db) {
               if (da.isEmpty) return -asc;
               if (db.isEmpty) return asc;
-              return asc * cmp(da, db);
+              return asc * _compareNames(da, db);
             }
-            return asc * cmp(a.name, b.name);
+            return asc * _compareNames(a.name, b.name);
           });
         } else {
-          entries.sort((a, b) => asc * cmp(a.name, b.name));
+          entries.sort((a, b) => asc * _compareNames(a.name, b.name));
         }
       case SortField.time:
         entries.sort((a, b) => asc * a.modified.compareTo(b.modified));
@@ -327,7 +489,7 @@ class FolderService extends ChangeNotifier {
       case SortField.type:
         entries.sort((a, b) {
           final c = a.ext.compareTo(b.ext);
-          return asc * (c != 0 ? c : naturalCompare(a.name, b.name));
+          return asc * (c != 0 ? c : _compareNames(a.name, b.name));
         });
       case SortField.random:
         final rnd = math.Random(_randomSeed);
@@ -388,19 +550,28 @@ class FolderService extends ChangeNotifier {
       settings.wrapAround ? entries.length > 1 : index < entries.length - 1;
   bool get canGoPrev => settings.wrapAround ? entries.length > 1 : index > 0;
 
-  /// 相邻若干张（用于预取）
-  List<String> neighbors(int radius) {
+  /// 相邻若干张（用于预取，按翻页方向优先排列）
+  List<String> neighbors(int radius, {int direction = 1}) {
+    if (entries.isEmpty || radius <= 0) return const [];
+    final step = direction < 0 ? -1 : 1;
     final out = <String>[];
-    for (var d = 1; d <= radius; d++) {
-      for (final i in [index + d, index - d]) {
-        var j = i;
-        if (settings.wrapAround && entries.isNotEmpty) {
-          j = ((i % entries.length) + entries.length) % entries.length;
-        }
-        if (j >= 0 && j < entries.length && j != index) {
-          out.add(entries[j].path);
-        }
+    final seen = <int>{index};
+
+    void tryAdd(int rawIndex) {
+      var j = rawIndex;
+      if (settings.wrapAround) {
+        j = ((rawIndex % entries.length) + entries.length) % entries.length;
       }
+      if (j >= 0 && j < entries.length && seen.add(j)) {
+        out.add(entries[j].path);
+      }
+    }
+
+    for (var d = 1; d <= radius; d++) {
+      tryAdd(index + step * d);
+    }
+    for (var d = 1; d <= radius; d++) {
+      tryAdd(index - step * d);
     }
     return out;
   }

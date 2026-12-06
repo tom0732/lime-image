@@ -61,6 +61,18 @@ class SniffResult {
       '${format.label}${brand == null ? '' : '($brand)'}${detail == null ? '' : ' $detail'}';
 }
 
+class FileHeadInfo {
+  const FileHeadInfo({
+    required this.fileBytes,
+    required this.head,
+    required this.sniff,
+  });
+
+  final int fileBytes;
+  final Uint8List head;
+  final SniffResult sniff;
+}
+
 /// TIFF 派生的 RAW 扩展名。这些文件魔术字节就是 TIFF，
 /// 只能靠扩展名区分「真 TIFF」和「相机 RAW」。
 const kRawExtensions = <String>{
@@ -134,6 +146,25 @@ Set<String> extensionsOf(ImageFormat fmt) =>
     kFormatExtensions[fmt] ?? const <String>{};
 
 class FormatSniffer {
+  /// 单次打开文件，同时拿到文件长度、头部字节和格式嗅探结果，消除重复 open/stat。
+  static Future<FileHeadInfo> readHeadAndSniff(
+    String path, {
+    int maxBytes = 65536,
+  }) async {
+    final raf = await File(path).open();
+    try {
+      final len = await raf.length();
+      final head = await raf.read(math.min(len, maxBytes));
+      return FileHeadInfo(
+        fileBytes: len,
+        head: head,
+        sniff: sniff(head, ext: _extOf(path)),
+      );
+    } finally {
+      await raf.close();
+    }
+  }
+
   /// 读文件头做嗅探。[ext] 传扩展名（含点，小写）仅作为辅助判据。
   static Future<SniffResult> sniffFile(String path) async {
     RandomAccessFile? f;
@@ -147,6 +178,244 @@ class FormatSniffer {
     } finally {
       await f?.close();
     }
+  }
+
+  /// 纯字节偏移轻量 EXIF Orientation 解析（1..8）。
+  ///
+  /// 返回 `1..8` 表示已确定方向（含确定无 EXIF 返回 `1`）；
+  /// 返回 `null` 表示 EXIF 数据可能超出 [head] 边界，需要由调用方按需回退读取。
+  static int? parseExifOrientationFast(Uint8List head, ImageFormat format) {
+    switch (format) {
+      case ImageFormat.jpeg:
+        return _parseJpegExifOrientation(head);
+      case ImageFormat.tiff:
+        return _parseTiffOrientation(head, 0, head.length);
+      case ImageFormat.webp:
+        return _parseWebpExifOrientation(head);
+      default:
+        return 1;
+    }
+  }
+
+  /// 对大 WebP 文件沿 RIFF chunk 直接 seek 到尾部的 `EXIF` chunk 并解析方向，
+  /// 避免把几 MB 像素读进内存。未找到返回 `1`。
+  static Future<int> readWebpExifOrientationFromFile(String path) async {
+    RandomAccessFile? raf;
+    try {
+      raf = await File(path).open();
+      final len = await raf.length();
+      if (len < 20) return 1;
+      final riff = await raf.read(12);
+      if (riff.length < 12 ||
+          riff[0] != 0x52 ||
+          riff[1] != 0x49 ||
+          riff[2] != 0x46 ||
+          riff[3] != 0x46 ||
+          riff[8] != 0x57 ||
+          riff[9] != 0x45 ||
+          riff[10] != 0x42 ||
+          riff[11] != 0x50) {
+        return 1;
+      }
+      final riffEnd = math.min(
+        len,
+        8 + ByteData.sublistView(riff).getUint32(4, Endian.little),
+      );
+      var pos = 12;
+      while (pos + 8 <= riffEnd) {
+        await raf.setPosition(pos);
+        final hdr = await raf.read(8);
+        if (hdr.length < 8) break;
+        final chunkSize = ByteData.sublistView(hdr).getUint32(4, Endian.little);
+        final dataStart = pos + 8;
+        final dataEnd = dataStart + chunkSize;
+        if (dataEnd > riffEnd) break;
+        // 'EXIF' = 0x45 0x58 0x49 0x46
+        if (hdr[0] == 0x45 &&
+            hdr[1] == 0x58 &&
+            hdr[2] == 0x49 &&
+            hdr[3] == 0x46) {
+          if (chunkSize > 1024 * 1024) return 1;
+          final payload = await raf.read(chunkSize);
+          final parsed = _parseWebpExifPayload(payload, 0, payload.length);
+          return parsed ?? 1;
+        }
+        // 'VP8 ' / 'VP8L' 说明无 VP8X 扩展，不可能有 EXIF
+        if (hdr[0] == 0x56 &&
+            hdr[1] == 0x50 &&
+            hdr[2] == 0x38 &&
+            (hdr[3] == 0x20 || hdr[3] == 0x4C)) {
+          return 1;
+        }
+        if (hdr[0] == 0x56 &&
+            hdr[1] == 0x50 &&
+            hdr[2] == 0x38 &&
+            hdr[3] == 0x58 &&
+            chunkSize >= 1) {
+          final flags = await raf.readByte();
+          if (flags >= 0 && (flags & 0x08) == 0) return 1;
+        }
+        pos = dataEnd + (chunkSize & 1);
+      }
+      return 1;
+    } catch (_) {
+      return 1;
+    } finally {
+      await raf?.close();
+    }
+  }
+
+  static int? _parseJpegExifOrientation(Uint8List b) {
+    if (b.length < 4 || b[0] != 0xFF || b[1] != 0xD8) return 1;
+    final bd = ByteData.sublistView(b);
+    var i = 2;
+    while (i + 1 < b.length) {
+      if (b[i] != 0xFF) {
+        i++;
+        continue;
+      }
+      while (i + 1 < b.length && b[i + 1] == 0xFF) {
+        i++;
+      }
+      if (i + 1 >= b.length) break;
+      final marker = b[i + 1];
+      if (marker == 0xD8 ||
+          marker == 0x01 ||
+          (marker >= 0xD0 && marker <= 0xD7)) {
+        i += 2;
+        continue;
+      }
+      if (marker == 0xDA || marker == 0xD9) {
+        return 1;
+      }
+      if (i + 4 > b.length) return null;
+      final segLen = bd.getUint16(i + 2, Endian.big);
+      if (segLen < 2) return 1;
+      final segStart = i + 4;
+      final segEnd = i + 2 + segLen;
+      if (segEnd > b.length) return null;
+      if (marker == 0xE1 &&
+          segLen >= 8 &&
+          b[segStart] == 0x45 &&
+          b[segStart + 1] == 0x78 &&
+          b[segStart + 2] == 0x69 &&
+          b[segStart + 3] == 0x66 &&
+          b[segStart + 4] == 0x00 &&
+          b[segStart + 5] == 0x00) {
+        return _parseTiffOrientation(b, segStart + 6, segEnd);
+      }
+      i = segEnd;
+    }
+    return b.length < 65536 ? 1 : null;
+  }
+
+  static int? _parseWebpExifOrientation(Uint8List b) {
+    if (b.length < 12 ||
+        b[0] != 0x52 ||
+        b[1] != 0x49 ||
+        b[2] != 0x46 ||
+        b[3] != 0x46 ||
+        b[8] != 0x57 ||
+        b[9] != 0x45 ||
+        b[10] != 0x42 ||
+        b[11] != 0x50) {
+      return 1;
+    }
+    final bd = ByteData.sublistView(b);
+    final riffTotal = 8 + bd.getUint32(4, Endian.little);
+    var pos = 12;
+    while (pos + 8 <= b.length && pos < riffTotal) {
+      final chunkSize = bd.getUint32(pos + 4, Endian.little);
+      final dataStart = pos + 8;
+      final dataEnd = dataStart + chunkSize;
+      // 'VP8 ' / 'VP8L' 没有扩展头，不含 EXIF
+      if (b[pos] == 0x56 &&
+          b[pos + 1] == 0x50 &&
+          b[pos + 2] == 0x38 &&
+          (b[pos + 3] == 0x20 || b[pos + 3] == 0x4C)) {
+        return 1;
+      }
+      if (b[pos] == 0x56 &&
+          b[pos + 1] == 0x50 &&
+          b[pos + 2] == 0x38 &&
+          b[pos + 3] == 0x58) {
+        if (dataStart >= b.length) return null;
+        if ((b[dataStart] & 0x08) == 0) return 1;
+      }
+      if (b[pos] == 0x45 &&
+          b[pos + 1] == 0x58 &&
+          b[pos + 2] == 0x49 &&
+          b[pos + 3] == 0x46) {
+        if (dataEnd > b.length) return null;
+        return _parseWebpExifPayload(b, dataStart, dataEnd);
+      }
+      final next = dataEnd + (chunkSize & 1);
+      if (next > b.length) {
+        return next <= riffTotal ? null : 1;
+      }
+      pos = next;
+    }
+    return pos >= riffTotal ? 1 : null;
+  }
+
+  static int? _parseWebpExifPayload(Uint8List b, int start, int end) {
+    if (end - start >= 6 &&
+        b[start] == 0x45 &&
+        b[start + 1] == 0x78 &&
+        b[start + 2] == 0x69 &&
+        b[start + 3] == 0x66 &&
+        b[start + 4] == 0x00 &&
+        b[start + 5] == 0x00) {
+      return _parseTiffOrientation(b, start + 6, end);
+    }
+    return _parseTiffOrientation(b, start, end);
+  }
+
+  static int? _parseTiffOrientation(Uint8List b, int start, int end) {
+    if (end - start < 8) return null;
+    final Endian endian;
+    if (b[start] == 0x49 &&
+        b[start + 1] == 0x49 &&
+        b[start + 2] == 0x2A &&
+        b[start + 3] == 0x00) {
+      endian = Endian.little;
+    } else if (b[start] == 0x4D &&
+        b[start + 1] == 0x4D &&
+        b[start + 2] == 0x00 &&
+        b[start + 3] == 0x2A) {
+      endian = Endian.big;
+    } else {
+      return 1;
+    }
+    final bd = ByteData.sublistView(b);
+    final ifdOff = bd.getUint32(start + 4, endian);
+    if (ifdOff == 0) return 1;
+    final ifdPos = start + ifdOff;
+    if (ifdPos < start || ifdPos + 2 > end) return null;
+    final count = bd.getUint16(ifdPos, endian);
+    final tableStart = ifdPos + 2;
+    for (var i = 0; i < count; i++) {
+      final entryOff = tableStart + i * 12;
+      if (entryOff + 12 > end) return null;
+      final tag = bd.getUint16(entryOff, endian);
+      if (tag == 0x0112) {
+        final type = bd.getUint16(entryOff + 2, endian);
+        final valCount = bd.getUint32(entryOff + 4, endian);
+        if (valCount < 1) return 1;
+        final int val;
+        if (type == 3) {
+          val = bd.getUint16(entryOff + 8, endian);
+        } else if (type == 4) {
+          val = bd.getUint32(entryOff + 8, endian);
+        } else if (type == 1) {
+          val = b[entryOff + 8];
+        } else {
+          return 1;
+        }
+        return (val >= 1 && val <= 8) ? val : 1;
+      }
+    }
+    return 1;
   }
 
   static String _extOf(String path) {

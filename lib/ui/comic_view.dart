@@ -121,38 +121,174 @@ class _StripCanvasState extends State<_StripCanvas> {
     final generation = ++_generation;
     // Even a fully cached directory must not setState during build.
     await Future<void>.delayed(Duration.zero);
-    final pages = <_PageLayout>[];
-    var top = 0.0;
+    if (!mounted || generation != _generation) return;
+    if (paths.isEmpty) {
+      setState(() => _pages = const []);
+      return;
+    }
+
     final gap = widget.comic ? s.settings.comicGap : 0.0;
-    for (final path in paths) {
+    final aspects = List<double?>.filled(paths.length, null);
+    final missing = <int>[];
+    for (var i = 0; i < paths.length; i++) {
+      final cached = s.images.cached(paths[i]);
+      if (cached != null && !cached.disposed) {
+        final a = cached.displayWidth / math.max(1, cached.displayHeight);
+        aspects[i] = (a.isFinite && a > 0) ? a : 0.7;
+      } else {
+        missing.add(i);
+      }
+    }
+
+    // 所有页面已在缓存（含组件测试场景）：一次性发布完整布局。
+    if (missing.isEmpty) {
+      setState(
+        () => _pages = _buildPages(
+          paths,
+          aspects,
+          _baseWidth,
+          gap,
+          fallbackAspect: 0.7,
+        ),
+      );
+      return;
+    }
+
+    Future<void> resolveRange(int start, int end) async {
+      final batchIdx = <int>[];
+      final batchPaths = <String>[];
+      for (var i = start; i < end; i++) {
+        if (aspects[i] == null) {
+          batchIdx.add(i);
+          batchPaths.add(paths[i]);
+        }
+      }
+      if (batchPaths.isEmpty) return;
+      final probed = await s.images.probeSizes(batchPaths);
       if (!mounted || generation != _generation) return;
-      var aspect = 0.7;
-      try {
-        final cached = s.images.cached(path);
-        if (cached != null && !cached.disposed) {
-          aspect = cached.displayWidth / math.max(1, cached.displayHeight);
+
+      for (final idx in batchIdx) {
+        final path = paths[idx];
+        final sz = probed[path];
+        if (sz != null && sz.width > 0 && sz.height > 0) {
+          aspects[idx] = sz.aspect;
         } else {
-          final size = await s.images.size(path);
-          if (size != null) {
-            aspect = size.aspect;
-          } else {
+          try {
             final decoded = await s.images.load(
               path,
-              targetWidth: width.round(),
+              targetWidth: _baseWidth.round().clamp(1, 1024),
             );
-            aspect = decoded.displayWidth / math.max(1, decoded.displayHeight);
+            if (!mounted || generation != _generation) return;
+            final a =
+                decoded.displayWidth / math.max(1, decoded.displayHeight);
+            aspects[idx] = (a.isFinite && a > 0) ? a : 0.7;
+          } catch (_) {
+            aspects[idx] = 0.7;
           }
         }
-      } catch (_) {
-        // An unreadable page gets a fixed placeholder, not a shifting layout.
       }
+    }
+
+    if (paths.length <= 32) {
+      await resolveRange(0, paths.length);
+      if (!mounted || generation != _generation) return;
+      setState(
+        () => _pages = _buildPages(
+          paths,
+          aspects,
+          _baseWidth,
+          gap,
+          fallbackAspect: 0.7,
+        ),
+      );
+      return;
+    }
+
+    // 百页以上漫画模式：先并发探测当前页附近首批页面并立即发布渲染，
+    // 剩余页面在后台按批补全并补偿视口顶部锚点，避免视口抖动。
+    final anchor = widget.comic ? s.folder.index.clamp(0, paths.length - 1) : 0;
+    final firstStart = anchor < 25 ? 0 : math.max(0, anchor - 5);
+    final firstEnd = math.min(paths.length, firstStart + 30);
+
+    await resolveRange(firstStart, firstEnd);
+    if (!mounted || generation != _generation) return;
+
+    final placeholder = _medianAspect(aspects);
+    setState(
+      () => _pages = _buildPages(
+        paths,
+        aspects,
+        _baseWidth,
+        gap,
+        fallbackAspect: placeholder,
+      ),
+    );
+
+    final pendingRanges = <(int, int)>[];
+    const batchSize = 64;
+    for (var sIdx = firstEnd; sIdx < paths.length; sIdx += batchSize) {
+      pendingRanges.add((sIdx, math.min(paths.length, sIdx + batchSize)));
+    }
+    for (var eIdx = firstStart; eIdx > 0; eIdx -= batchSize) {
+      pendingRanges.add((math.max(0, eIdx - batchSize), eIdx));
+    }
+
+    for (final (bStart, bEnd) in pendingRanges) {
+      await resolveRange(bStart, bEnd);
+      if (!mounted || generation != _generation) return;
+
+      final prevPages = _pages;
+      final newPages = _buildPages(
+        paths,
+        aspects,
+        _baseWidth,
+        gap,
+        fallbackAspect: placeholder,
+      );
+      if (prevPages.length == newPages.length && prevPages.isNotEmpty) {
+        final viewAnchor = _pageAt(
+          math.max(0, s.stripTransform.toScene(Offset.zero).dy),
+        ).clamp(0, prevPages.length - 1);
+        final deltaTop = newPages[viewAnchor].top - prevPages[viewAnchor].top;
+        if (deltaTop.abs() > 1e-6) {
+          final off = s.stripTransform.offset;
+          s.stripTransform.offset = Offset(
+            off.dx,
+            off.dy - deltaTop * s.stripTransform.scale,
+          );
+        }
+      }
+      setState(() => _pages = newPages);
+    }
+  }
+
+  List<_PageLayout> _buildPages(
+    List<String> paths,
+    List<double?> aspects,
+    double width,
+    double gap, {
+    required double fallbackAspect,
+  }) {
+    final pages = <_PageLayout>[];
+    var top = 0.0;
+    for (var i = 0; i < paths.length; i++) {
+      var aspect = aspects[i] ?? fallbackAspect;
       if (!aspect.isFinite || aspect <= 0) aspect = 0.7;
       final height = width / aspect;
-      pages.add(_PageLayout(path, top, height));
+      pages.add(_PageLayout(paths[i], top, height));
       top += height + gap;
     }
-    if (!mounted || generation != _generation) return;
-    setState(() => _pages = pages);
+    return pages;
+  }
+
+  double _medianAspect(List<double?> aspects) {
+    final valid = <double>[
+      for (final a in aspects)
+        if (a != null && a.isFinite && a > 0) a,
+    ];
+    if (valid.isEmpty) return 0.7;
+    valid.sort();
+    return valid[valid.length ~/ 2];
   }
 
   void _jumpTo(int index) {

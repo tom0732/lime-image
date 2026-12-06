@@ -6,3 +6,8 @@ EXPORTS
     lime_copy_rgba_to_clipboard
     lime_copy_file_image_to_clipboard
     lime_free
+    lime_scan_directory
+    lime_natural_compare
+    lime_sort_natural_indices
+    lime_get_shell_thumbnail
+    lime_probe_image_sizes_batch

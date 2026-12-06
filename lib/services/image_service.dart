@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../core/utils.dart';
+import '../core/win_native.dart';
 import '../models/settings.dart';
 import 'decoders/decoder.dart';
 import 'decoders/decoder_registry.dart';
@@ -19,6 +20,58 @@ class AnimFrame {
   AnimFrame(this.image, this.duration);
   final ui.Image image;
   final Duration duration;
+}
+
+/// 缩略图加载取消令牌（卡片滚出视口或复用时立即取消排队）。
+class ThumbCancelToken {
+  bool _cancelled = false;
+  final List<VoidCallback> _listeners = [];
+
+  bool get isCancelled => _cancelled;
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    final cbs = List<VoidCallback>.of(_listeners);
+    _listeners.clear();
+    for (final cb in cbs) {
+      cb();
+    }
+  }
+
+  void onCancel(VoidCallback callback) {
+    if (_cancelled) {
+      callback();
+      return;
+    }
+    _listeners.add(callback);
+  }
+}
+
+/// 独立缩略图缓存条目，与主图 [DecodedImage] 生命周期彻底隔离。
+class ThumbImage {
+  ThumbImage({
+    required this.path,
+    required this.image,
+    required this.orientation,
+    required this.bucket,
+  });
+
+  final String path;
+  final ui.Image image;
+  final int orientation;
+  final int bucket;
+
+  int get memoryBytes => image.width * image.height * 4;
+
+  bool _disposed = false;
+  bool get disposed => _disposed;
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    image.dispose();
+  }
 }
 
 /// 一张已解码的图片（静图 = 单帧）
@@ -175,19 +228,33 @@ class _CacheEntry {
   int pins = 0;
 }
 
-/// 解码 + 缓存 + 预取。核心性能点：
+class _ThumbJob {
+  _ThumbJob(this.key, this.path, this.bucket);
+  final String key;
+  final String path;
+  final int bucket;
+  final List<Completer<ThumbImage?>> waiters = [];
+  bool running = false;
+}
+
+/// 解码 + 缓存 + 预取 + 缩略图管线。核心性能点：
 ///  1. 按视口尺寸降采样解码，绝不整分辨率进内存
 ///  2. 分级缓存（bucket），放大时按需再解码更高清版本
 ///  3. LRU 按字节数限制，正在显示的条目 pin 住不回收
+///  4. 独立缩略图 LRU + LIFO 限流队列，不冲刷主图缓存
 class ImageService {
-  ImageService(this.settings)
-    : registry = DecoderRegistry(
+  ImageService(this.settings, {int? prefetchConcurrency})
+    : prefetchConcurrency =
+          prefetchConcurrency ??
+          math.min(3, math.max(2, Platform.numberOfProcessors ~/ 4)),
+      registry = DecoderRegistry(
         ffmpegPath: settings.ffmpegPath,
         useIsolates: settings.decodeInIsolate,
         isolateCount: settings.decodeIsolateCount,
       );
 
   Settings settings;
+  final int prefetchConcurrency;
 
   /// 外部解码器链（WIC / ffmpeg / 内嵌预览）。设置页也要读它做能力展示。
   final DecoderRegistry registry;
@@ -212,6 +279,23 @@ class ImageService {
   int get cacheBytes => _bytes;
   int get cacheCount => _cache.length;
 
+  // 预取调度控制
+  int _prefetchGen = 0;
+  int _activeForegroundLoads = 0;
+  final List<Completer<void>> _foregroundIdleWaiters = [];
+
+  // 独立缩略图 LRU 与限流队列（与主图完全隔离）
+  static const int _thumbCacheLimitBytes = 96 * 1024 * 1024;
+  static const int _maxThumbConcurrency = 4;
+  static const List<int> _thumbBuckets = [128, 256, 384, 512];
+  final LinkedHashMap<String, ThumbImage> _thumbCache = LinkedHashMap();
+  int _thumbBytes = 0;
+  final Map<String, _ThumbJob> _thumbJobs = {};
+  final List<_ThumbJob> _thumbQueue = [];
+  int _activeThumbJobs = 0;
+  WinThumbPool? _winThumbPool;
+  bool _disposed = false;
+
   static const List<int> _buckets = [
     256,
     512,
@@ -229,6 +313,13 @@ class ImageService {
       if (targetWidth <= b) return b;
     }
     return math.max(settings.maxDecodeDimension, 8192);
+  }
+
+  int _thumbBucketFor(int targetPx) {
+    for (final b in _thumbBuckets) {
+      if (targetPx <= b) return b;
+    }
+    return 512;
   }
 
   String _key(String path, int bucket) => '$path|$bucket';
@@ -255,8 +346,82 @@ class ImageService {
 
   ProbedSize? sizeSync(String path) => _sizeCache[path];
 
+  /// 批量并发探测一组路径的图片宽高，供漫画模式百页首屏快速预算使用。
+  Future<Map<String, ProbedSize?>> probeSizes(List<String> paths) async {
+    final out = <String, ProbedSize?>{};
+    final missing = <String>[];
+    for (final path in paths) {
+      if (_sizeCache.containsKey(path)) {
+        out[path] = _sizeCache[path];
+        continue;
+      }
+      final img = cached(path);
+      if (img != null && !img.disposed) {
+        final s = ProbedSize(img.displayWidth, img.displayHeight);
+        _sizeCache[path] = s;
+        out[path] = s;
+        continue;
+      }
+      if (!out.containsKey(path)) {
+        out[path] = null;
+        missing.add(path);
+      }
+    }
+    if (missing.isEmpty) return out;
+
+    final fallback = <String>[];
+    if (WinNative.isAvailable) {
+      final nativeSizes = await WinNative.probeImageSizesBatch(missing);
+      if (nativeSizes != null && nativeSizes.length == missing.length) {
+        for (var i = 0; i < missing.length; i++) {
+          final (w, h) = nativeSizes[i];
+          final p = missing[i];
+          if (w > 0 && h > 0) {
+            final s = ProbedSize(w, h);
+            _sizeCache[p] = s;
+            out[p] = s;
+          } else {
+            _sizeCache[p] = null;
+          }
+        }
+        return out;
+      }
+      fallback.addAll(missing);
+    } else {
+      fallback.addAll(missing);
+    }
+
+    if (fallback.isEmpty) return out;
+    var cursor = 0;
+    final workers = math.min(4, fallback.length);
+    await Future.wait(
+      List.generate(workers, (_) async {
+        while (cursor < fallback.length && !_disposed) {
+          final path = fallback[cursor++];
+          final s = await probeImageSize(path);
+          _sizeCache[path] = s;
+          out[path] = s;
+        }
+      }),
+    );
+    return out;
+  }
+
   /// 主入口
-  Future<DecodedImage> load(String path, {required int targetWidth}) {
+  Future<DecodedImage> load(String path, {required int targetWidth}) =>
+      _loadInternal(
+        path,
+        targetWidth: targetWidth,
+        pinOnInsert: true,
+        foreground: true,
+      );
+
+  Future<DecodedImage> _loadInternal(
+    String path, {
+    required int targetWidth,
+    required bool pinOnInsert,
+    required bool foreground,
+  }) {
     final bucket = bucketFor(targetWidth);
     final key = _key(path, bucket);
     final hit = _cache[key];
@@ -266,14 +431,18 @@ class ImageService {
     }
     final existing = _inflight[key];
     if (existing != null) return existing;
+
+    if (foreground) _activeForegroundLoads++;
     final future = _decode(path, bucket).then(
       (img) {
-        _insert(key, img);
+        _insert(key, img, pinOnInsert: pinOnInsert);
         _inflight.remove(key);
+        if (foreground) _releaseForegroundLoad();
         return img;
       },
       onError: (Object e, StackTrace st) {
         _inflight.remove(key);
+        if (foreground) _releaseForegroundLoad();
         throw e;
       },
     );
@@ -281,15 +450,368 @@ class ImageService {
     return future;
   }
 
+  void _releaseForegroundLoad() {
+    if (_activeForegroundLoads > 0) {
+      _activeForegroundLoads--;
+    }
+    if (_activeForegroundLoads == 0 && _foregroundIdleWaiters.isNotEmpty) {
+      final waiters = List<Completer<void>>.of(_foregroundIdleWaiters);
+      _foregroundIdleWaiters.clear();
+      for (final w in waiters) {
+        if (!w.isCompleted) w.complete();
+      }
+    }
+  }
+
+  Future<void> _waitForForegroundIdle() {
+    if (_activeForegroundLoads == 0) return Future.value();
+    final c = Completer<void>();
+    _foregroundIdleWaiters.add(c);
+    return c.future;
+  }
+
+  /// 立即取消尚未开始的排队预取（翻页切换新图时调用）。
+  void cancelPrefetch() {
+    _prefetchGen++;
+  }
+
   Future<void> prefetch(Iterable<String> paths, int targetWidth) async {
+    final gen = ++_prefetchGen;
+    if (_disposed) return;
+    final bucket = bucketFor(targetWidth);
+    final queue = <String>[];
+    final seen = <String>{};
     for (final path in paths) {
-      final bucket = bucketFor(targetWidth);
+      if (!seen.add(path)) continue;
       if (_cache.containsKey(_key(path, bucket))) continue;
+      queue.add(path);
+    }
+    if (queue.isEmpty) return;
+
+    var cursor = 0;
+    final workers = math.min(math.max(1, prefetchConcurrency), queue.length);
+    await Future.wait(
+      List.generate(workers, (_) async {
+        while (true) {
+          if (_disposed || gen != _prefetchGen) return;
+          if (_activeForegroundLoads > 0) {
+            await _waitForForegroundIdle();
+            if (_disposed || gen != _prefetchGen) return;
+          }
+          if (cursor >= queue.length) return;
+          final path = queue[cursor++];
+          if (_cache.containsKey(_key(path, bucket))) continue;
+          try {
+            await _loadInternal(
+              path,
+              targetWidth: targetWidth,
+              pinOnInsert: false,
+              foreground: false,
+            );
+          } catch (_) {}
+          if (_disposed || gen != _prefetchGen) return;
+          await Future<void>.delayed(Duration.zero);
+        }
+      }),
+    );
+  }
+
+  /// 查询缩略图缓存中已有版本（优先满足 [minSize]）。
+  ThumbImage? cachedThumbnail(String path, {int? minSize}) {
+    final versions = <ThumbImage>[];
+    for (final e in _thumbCache.entries) {
+      if (e.key.startsWith('$path|') && !e.value.disposed) {
+        versions.add(e.value);
+      }
+    }
+    if (versions.isEmpty) return null;
+    versions.sort((a, b) => a.bucket.compareTo(b.bucket));
+    if (minSize != null) {
+      for (final v in versions) {
+        if (v.bucket >= minSize) {
+          _touchThumb(_key(path, v.bucket));
+          return v;
+        }
+      }
+    }
+    final best = versions.last;
+    _touchThumb(_key(path, best.bucket));
+    return best;
+  }
+
+  /// 独立限流缩略图加载管线：
+  /// 命中独立 LRU / 主图缓存直出 -> Windows Shell 缩略图缓存 -> 轻量降采样单帧解码。
+  Future<ThumbImage?> loadThumbnail(
+    String path,
+    int targetPx, {
+    ThumbCancelToken? cancelToken,
+  }) {
+    if (_disposed || (cancelToken?.isCancelled ?? false)) {
+      return Future.value(null);
+    }
+    final bucket = _thumbBucketFor(targetPx);
+    final key = _key(path, bucket);
+
+    final hit = _thumbCache[key];
+    if (hit != null && !hit.disposed) {
+      _touchThumb(key);
+      return Future.value(hit);
+    }
+
+    final mainCached = cached(path, minWidth: 1);
+    if (mainCached != null && !mainCached.disposed) {
       try {
-        await load(path, targetWidth: targetWidth);
+        final thumb = ThumbImage(
+          path: path,
+          image: mainCached.image.clone(),
+          orientation: mainCached.orientation,
+          bucket: bucket,
+        );
+        _insertThumb(key, thumb);
+        return Future.value(thumb);
       } catch (_) {}
-      // 让出主线程，避免预取拖慢交互
-      await Future<void>.delayed(const Duration(milliseconds: 1));
+    }
+
+    final completer = Completer<ThumbImage?>();
+    final existing = _thumbJobs[key];
+    if (existing != null) {
+      existing.waiters.add(completer);
+      if (!existing.running) {
+        _thumbQueue.remove(existing);
+        _thumbQueue.add(existing);
+      }
+      _bindThumbCancel(existing, completer, cancelToken);
+      return completer.future;
+    }
+
+    final job = _ThumbJob(key, path, bucket)..waiters.add(completer);
+    _thumbJobs[key] = job;
+    _thumbQueue.add(job);
+    _bindThumbCancel(job, completer, cancelToken);
+    _pumpThumbQueue();
+    return completer.future;
+  }
+
+  void _bindThumbCancel(
+    _ThumbJob job,
+    Completer<ThumbImage?> completer,
+    ThumbCancelToken? token,
+  ) {
+    token?.onCancel(() {
+      if (!completer.isCompleted) {
+        completer.complete(null);
+      }
+      job.waiters.remove(completer);
+      if (!job.running && job.waiters.isEmpty) {
+        _thumbQueue.remove(job);
+        _thumbJobs.remove(job.key);
+      }
+    });
+  }
+
+  void _pumpThumbQueue() {
+    while (!_disposed &&
+        _activeThumbJobs < _maxThumbConcurrency &&
+        _thumbQueue.isNotEmpty) {
+      final job = _thumbQueue.removeLast(); // LIFO：最新进入视口的网格卡片优先
+      if (job.waiters.isEmpty) {
+        _thumbJobs.remove(job.key);
+        continue;
+      }
+      job.running = true;
+      _activeThumbJobs++;
+      unawaited(_executeThumbJob(job));
+    }
+  }
+
+  Future<void> _executeThumbJob(_ThumbJob job) async {
+    ThumbImage? result;
+    try {
+      if (!_disposed && job.waiters.isNotEmpty) {
+        if (WinNative.isAvailable) {
+          final pool = _winThumbPool ??= WinThumbPool();
+          final nativeThumb = await pool.getThumbnail(
+            job.path,
+            job.bucket,
+            cacheOnly: true,
+          );
+          if (nativeThumb != null && !_disposed && job.waiters.isNotEmpty) {
+            final img = await _uploadRawBgra(
+              nativeThumb.bgra,
+              nativeThumb.width,
+              nativeThumb.height,
+            );
+            result = ThumbImage(
+              path: job.path,
+              image: img,
+              orientation: 1,
+              bucket: job.bucket,
+            );
+          }
+        }
+        if (result == null && !_disposed && job.waiters.isNotEmpty) {
+          result = await _decodeThumbFallback(job.path, job.bucket);
+        }
+      }
+    } catch (_) {
+      result = null;
+    } finally {
+      _activeThumbJobs = math.max(0, _activeThumbJobs - 1);
+      _thumbJobs.remove(job.key);
+    }
+
+    if (_disposed) {
+      result?.dispose();
+      result = null;
+    } else if (result != null) {
+      if (job.waiters.isEmpty) {
+        result.dispose();
+        result = null;
+      } else {
+        _insertThumb(job.key, result);
+      }
+    }
+
+    final waiters = List<Completer<ThumbImage?>>.of(job.waiters);
+    job.waiters.clear();
+    for (final w in waiters) {
+      if (!w.isCompleted) w.complete(result);
+    }
+    _pumpThumbQueue();
+  }
+
+  Future<ui.Image> _uploadRawBgra(
+    Uint8List bgra,
+    int width,
+    int height,
+  ) async {
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bgra);
+    final desc = ui.ImageDescriptor.raw(
+      buffer,
+      width: width,
+      height: height,
+      pixelFormat: ui.PixelFormat.bgra8888,
+    );
+    ui.Codec? codec;
+    try {
+      codec = await desc.instantiateCodec();
+      final frame = await codec.getNextFrame();
+      return frame.image;
+    } finally {
+      codec?.dispose();
+      desc.dispose();
+      buffer.dispose();
+    }
+  }
+
+  Future<ThumbImage?> _decodeThumbFallback(String path, int bucket) async {
+    final info = await FormatSniffer.readHeadAndSniff(path);
+    if (info.sniff.format.skiaNative) {
+      final orientation = settings.applyExifOrientation
+          ? await _resolveOrientation(path, info)
+          : 1;
+      final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+      ui.ImageDescriptor? desc;
+      ui.Codec? codec;
+      try {
+        desc = await ui.ImageDescriptor.encoded(buffer);
+        final natW = desc.width;
+        final natH = desc.height;
+        if (natW <= 0 || natH <= 0) return null;
+        final targetW = math.max(1, math.min(natW, bucket));
+        final targetH = math.max(1, (natH * targetW / natW).round());
+        codec = await desc.instantiateCodec(
+          targetWidth: targetW == natW ? null : targetW,
+          targetHeight: targetW == natW ? null : targetH,
+        );
+        final f = await codec.getNextFrame();
+        return ThumbImage(
+          path: path,
+          image: f.image,
+          orientation: orientation,
+          bucket: bucket,
+        );
+      } finally {
+        codec?.dispose();
+        desc?.dispose();
+        buffer.dispose();
+      }
+    }
+
+    if (info.sniff.format == ImageFormat.svg) {
+      final svgImg = await _decodeSvg(path, bucket, info.fileBytes);
+      try {
+        return ThumbImage(
+          path: path,
+          image: svgImg.image.clone(),
+          orientation: 1,
+          bucket: bucket,
+        );
+      } finally {
+        svgImg.dispose();
+      }
+    }
+
+    final raw = await registry.decode(
+      path,
+      info.sniff,
+      targetWidth: bucket,
+      maxFrames: 1,
+    );
+    final orientation = settings.applyExifOrientation ? raw.orientation : 1;
+    if (raw.isEncoded) {
+      final buffer = await ui.ImmutableBuffer.fromUint8List(raw.encoded!);
+      ui.ImageDescriptor? desc;
+      ui.Codec? codec;
+      try {
+        desc = await ui.ImageDescriptor.encoded(buffer);
+        final natW = desc.width;
+        final natH = desc.height;
+        final targetW = math.max(1, math.min(natW, bucket));
+        final targetH = math.max(1, (natH * targetW / natW).round());
+        codec = await desc.instantiateCodec(
+          targetWidth: targetW == natW ? null : targetW,
+          targetHeight: targetW == natW ? null : targetH,
+        );
+        final f = await codec.getNextFrame();
+        return ThumbImage(
+          path: path,
+          image: f.image,
+          orientation: orientation,
+          bucket: bucket,
+        );
+      } finally {
+        codec?.dispose();
+        desc?.dispose();
+        buffer.dispose();
+      }
+    }
+
+    if (raw.frames.isEmpty) return null;
+    final pixelFormat = raw.format == RawPixelFormat.bgra8888
+        ? ui.PixelFormat.bgra8888
+        : ui.PixelFormat.rgba8888;
+    final buffer = await ui.ImmutableBuffer.fromUint8List(raw.frames.first);
+    final desc = ui.ImageDescriptor.raw(
+      buffer,
+      width: raw.width,
+      height: raw.height,
+      pixelFormat: pixelFormat,
+    );
+    ui.Codec? codec;
+    try {
+      codec = await desc.instantiateCodec();
+      final f = await codec.getNextFrame();
+      return ThumbImage(
+        path: path,
+        image: f.image,
+        orientation: orientation,
+        bucket: bucket,
+      );
+    } finally {
+      codec?.dispose();
+      desc.dispose();
+      buffer.dispose();
     }
   }
 
@@ -321,18 +843,52 @@ class ImageService {
         e.image.dispose();
       }
     }
+    final thumbKeys = _thumbCache.keys
+        .where((k) => k.startsWith('$path|'))
+        .toList();
+    for (final k in thumbKeys) {
+      final t = _thumbCache.remove(k);
+      if (t != null) {
+        _thumbBytes -= t.memoryBytes;
+        t.dispose();
+      }
+    }
     _sizeCache.remove(path);
   }
 
   void clear() {
+    cancelPrefetch();
     for (final e in _cache.values) {
       e.image.dispose();
     }
     _cache.clear();
     _bytes = 0;
+
+    for (final t in _thumbCache.values) {
+      t.dispose();
+    }
+    _thumbCache.clear();
+    _thumbBytes = 0;
   }
 
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    cancelPrefetch();
+    for (final job in _thumbQueue) {
+      for (final w in job.waiters) {
+        if (!w.isCompleted) w.complete(null);
+      }
+      job.waiters.clear();
+    }
+    _thumbQueue.clear();
+    _thumbJobs.clear();
+    for (final w in _foregroundIdleWaiters) {
+      if (!w.isCompleted) w.complete();
+    }
+    _foregroundIdleWaiters.clear();
+    _winThumbPool?.dispose();
+    _winThumbPool = null;
     clear();
     registry.dispose();
   }
@@ -342,11 +898,10 @@ class ImageService {
     if (e != null) _cache[key] = e;
   }
 
-  void _insert(String key, DecodedImage img) {
+  void _insert(String key, DecodedImage img, {required bool pinOnInsert}) {
     final entry = _CacheEntry(img);
-    // 刚解码出来的图先保护起来，否则大图会在 _trim() 里被立即 dispose，
-    // 调用方拿到一个已销毁的 DecodedImage，表现就是“有时候不显示图片”。
-    entry.pins = 1;
+    // 刚解码出来的图按需保护，防止主图在 _trim() 里被立即 dispose
+    entry.pins = pinOnInsert ? 1 : 0;
     _cache[key] = entry;
     _bytes += img.memoryBytes;
     _trim();
@@ -367,19 +922,48 @@ class ImageService {
     }
   }
 
+  void _touchThumb(String key) {
+    final t = _thumbCache.remove(key);
+    if (t != null) _thumbCache[key] = t;
+  }
+
+  void _insertThumb(String key, ThumbImage thumb) {
+    final old = _thumbCache.remove(key);
+    if (old != null) {
+      _thumbBytes -= old.memoryBytes;
+      old.dispose();
+    }
+    _thumbCache[key] = thumb;
+    _thumbBytes += thumb.memoryBytes;
+    _trimThumbs(keepKey: key);
+  }
+
+  void _trimThumbs({String? keepKey}) {
+    if (_thumbBytes <= _thumbCacheLimitBytes) return;
+    final keys = _thumbCache.keys.toList();
+    for (final k in keys) {
+      if (_thumbBytes <= _thumbCacheLimitBytes) break;
+      if (k == keepKey) continue;
+      final t = _thumbCache.remove(k);
+      if (t != null) {
+        _thumbBytes -= t.memoryBytes;
+        t.dispose();
+      }
+    }
+  }
+
   Future<DecodedImage> _decode(String path, int bucket) async {
-    final fileBytes = await File(path).length();
-    final sniff = await FormatSniffer.sniffFile(path);
+    final info = await FormatSniffer.readHeadAndSniff(path);
 
     // Skia 能直接吃的格式走原路径，一行不改
-    if (sniff.format.skiaNative) {
-      return _decodeNative(path, bucket, fileBytes);
+    if (info.sniff.format.skiaNative) {
+      return _decodeNative(path, bucket, info);
     }
     // SVG 是矢量：按 bucket 重新栅格化，别塞进位图管线
-    if (sniff.format == ImageFormat.svg) {
-      return _decodeSvg(path, bucket, fileBytes);
+    if (info.sniff.format == ImageFormat.svg) {
+      return _decodeSvg(path, bucket, info.fileBytes);
     }
-    return _decodeExternal(path, bucket, fileBytes, sniff);
+    return _decodeExternal(path, bucket, info.fileBytes, info.sniff);
   }
 
   // ---------------------------------------------------------------------------
@@ -540,17 +1124,17 @@ class ImageService {
   Future<DecodedImage> _decodeNative(
     String path,
     int bucket,
-    int fileBytes,
+    FileHeadInfo info,
   ) async {
     final orientation = settings.applyExifOrientation
-        ? await _readOrientation(File(path))
+        ? await _resolveOrientation(path, info)
         : 1;
     final buffer = await ui.ImmutableBuffer.fromFilePath(path);
     return _decodeFromBuffer(
       path: path,
       buffer: buffer,
       bucket: bucket,
-      fileBytes: fileBytes,
+      fileBytes: info.fileBytes,
       orientation: orientation,
     );
   }
@@ -668,20 +1252,21 @@ class ImageService {
 
   static const int _animBudget = 256 * 1024 * 1024;
 
-  Future<int> _readOrientation(File file) async {
+  Future<int> _resolveOrientation(String path, FileHeadInfo info) async {
+    final fast = FormatSniffer.parseExifOrientationFast(
+      info.head,
+      info.sniff.format,
+    );
+    if (fast != null) return fast;
+    if (info.fileBytes <= info.head.length) return 1;
+    if (info.sniff.format == ImageFormat.webp) {
+      return FormatSniffer.readWebpExifOrientationFromFile(path);
+    }
+    return _readOrientationFallback(File(path));
+  }
+
+  Future<int> _readOrientationFallback(File file) async {
     try {
-      final ext = file.path.toLowerCase();
-      // 只有这几种容器的 EXIF 能被 exif 包直接读到；
-      // HEIC/AVIF/JXL/RAW 的方向由 WIC 在解码时通过元数据查询给出。
-      if (!(ext.endsWith('.jpg') ||
-          ext.endsWith('.jpeg') ||
-          ext.endsWith('.jpe') ||
-          ext.endsWith('.jfif') ||
-          ext.endsWith('.tif') ||
-          ext.endsWith('.tiff') ||
-          ext.endsWith('.webp'))) {
-        return 1;
-      }
       final raf = await file.open();
       final head = await raf.read(math.min(await raf.length(), 512 * 1024));
       await raf.close();
