@@ -74,7 +74,7 @@ class PlatformOps {
     try {
       if (Platform.isWindows) {
         if (WinNative.isAvailable) {
-          return WinNative.moveToTrash(path);
+          return await WinNative.moveToTrash(path);
         }
         final script =
             '''
