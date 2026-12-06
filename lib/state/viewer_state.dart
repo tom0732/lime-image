@@ -107,9 +107,13 @@ class ViewerState extends ChangeNotifier {
   Timer? _slideshowTimer;
   bool get slideshowActive => _slideshowTimer != null;
 
-  // HUD
-  String? hudMessage;
+  // HUD（独立通道，避免缩放/操作提示触发整棵树重建）
+  final ValueNotifier<String?> hudNotifier = ValueNotifier<String?>(null);
+  String? get hudMessage => hudNotifier.value;
   Timer? _hudTimer;
+
+  // 动图帧号变化独立通道，避免 30~60fps 播动图时每秒重建整棵树
+  final ValueNotifier<int> frameTick = ValueNotifier<int>(0);
 
   // 滚动模式
   final StripTransform stripTransform = StripTransform();
@@ -578,7 +582,6 @@ class ViewerState extends ChangeNotifier {
     markInteracting();
     showToast(lt("宽度 {0}%", [(stripZoom * 100).round()]));
     _bump();
-    notifyListeners();
   }
 
   /// 漫画模式滚到新的一页：只同步“当前页”的展示信息。
@@ -718,8 +721,8 @@ class ViewerState extends ChangeNotifier {
       ]);
       if (_animTimer != t || closing || !animPlaying || image == null) return;
       frameIndex = next % image!.frameCount;
+      frameTick.value++;
       _bump();
-      notifyListeners();
       _scheduleFrame();
     });
     _animTimer = t;
@@ -745,11 +748,12 @@ class ViewerState extends ChangeNotifier {
     if (img.streaming) {
       img.ensureFrame(target).then((_) {
         if (image == img && frameIndex == target) {
+          frameTick.value++;
           _bump();
-          notifyListeners();
         }
       });
     }
+    frameTick.value++;
     _bump();
     notifyListeners();
   }
@@ -802,21 +806,18 @@ class ViewerState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   void showToast(String msg) {
     if (!settings.showHud) return;
-    hudMessage = msg;
-    notifyListeners();
+    hudNotifier.value = msg;
     _hudTimer?.cancel();
     _hudTimer = Timer(Duration(milliseconds: settings.hudDurationMs), () {
-      hudMessage = null;
-      notifyListeners();
+      hudNotifier.value = null;
     });
   }
 
   void clearToast() {
     _hudTimer?.cancel();
     _hudTimer = null;
-    if (hudMessage != null) {
-      hudMessage = null;
-      notifyListeners();
+    if (hudNotifier.value != null) {
+      hudNotifier.value = null;
     }
   }
 
@@ -1206,7 +1207,14 @@ class ViewerState extends ChangeNotifier {
       case AppAction.copyImage:
         final path = folder.currentPath;
         if (path != null) {
-          final ok = await PlatformOps.copyImageToClipboard(path);
+          final current = image;
+          final frame = current != null && !current.disposed
+              ? current.frameAt(frameIndex).image
+              : null;
+          final ok = await PlatformOps.copyImageToClipboard(
+            path,
+            decoded: frame,
+          );
           showToast(ok ? lt("已复制图片") : lt("复制失败（缺少系统工具？）"));
         }
       case AppAction.copyPath:
@@ -1423,6 +1431,8 @@ class ViewerState extends ChangeNotifier {
     _qualityTimer?.cancel();
     _exifDebounce?.cancel();
     transformTick.dispose();
+    hudNotifier.dispose();
+    frameTick.dispose();
     super.dispose();
   }
 }

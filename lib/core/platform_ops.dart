@@ -1,9 +1,12 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
+
+import 'win_native.dart';
 
 /// 与系统交互的杂项操作（回收站 / 文件管理器 / 单实例 / macOS 打开文件事件）
 class PlatformOps {
@@ -70,6 +73,9 @@ class PlatformOps {
   static Future<bool> moveToTrash(String path) async {
     try {
       if (Platform.isWindows) {
+        if (WinNative.isAvailable) {
+          return WinNative.moveToTrash(path);
+        }
         final script =
             '''
 Add-Type -AssemblyName Microsoft.VisualBasic
@@ -102,6 +108,9 @@ Add-Type -AssemblyName Microsoft.VisualBasic
   static Future<void> revealInFileManager(String path) async {
     try {
       if (Platform.isWindows) {
+        if (WinNative.isAvailable && await WinNative.revealInExplorer(path)) {
+          return;
+        }
         await Process.run('explorer.exe', ['/select,', path]);
       } else if (Platform.isMacOS) {
         await Process.run('open', ['-R', path]);
@@ -126,6 +135,9 @@ Add-Type -AssemblyName Microsoft.VisualBasic
   static Future<void> openWithSystem(String path) async {
     try {
       if (Platform.isWindows) {
+        if (WinNative.isAvailable && await WinNative.openWithSystem(path)) {
+          return;
+        }
         await Process.run('cmd', ['/c', 'start', '', path]);
       } else if (Platform.isMacOS) {
         await Process.run('open', [path]);
@@ -174,10 +186,35 @@ Add-Type -AssemblyName Microsoft.VisualBasic
   static Future<void> copyText(String text) =>
       Clipboard.setData(ClipboardData(text: text));
 
-  /// 把文件放进系统剪贴板（图片本体）。纯 Dart 只能做到平台命令级别。
-  static Future<bool> copyImageToClipboard(String path) async {
+  /// 把图片放进系统剪贴板。Windows 优先原生 WIC 读原图直写 CF_DIBV5/CF_DIB，
+  /// 不支持时回退到已解码内存帧像素，彻底避免 PowerShell 启动卡顿。
+  static Future<bool> copyImageToClipboard(
+    String path, {
+    ui.Image? decoded,
+  }) async {
     try {
       if (Platform.isWindows) {
+        if (WinNative.isAvailable) {
+          if (await WinNative.copyFileImageToClipboard(path)) return true;
+          if (decoded != null) {
+            final data = await decoded.toByteData(
+              format: ui.ImageByteFormat.rawStraightRgba,
+            );
+            if (data != null) {
+              final bytes = data.buffer.asUint8List(
+                data.offsetInBytes,
+                data.lengthInBytes,
+              );
+              final ok = await WinNative.copyRgbaToClipboard(
+                bytes,
+                decoded.width,
+                decoded.height,
+              );
+              if (ok) return true;
+            }
+          }
+          return false;
+        }
         final script =
             "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
             "\$img=[System.Drawing.Image]::FromFile('${path.replaceAll("'", "''")}'); "

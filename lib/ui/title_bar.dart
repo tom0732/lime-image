@@ -320,25 +320,31 @@ class StatusPanel extends StatelessWidget {
                         lt("原始"),
                         '${img.naturalWidth} × ${img.naturalHeight}',
                       ),
-                    _line(
-                      context,
-                      lt("缩放"),
-                      s.mode.isScrollMode
-                          ? lt("宽度 {0}%", [(s.stripZoom * 100).round()])
-                          : '${(s.tr.scale * 100).round()}%',
+                    ValueListenableBuilder<int>(
+                      valueListenable: s.transformTick,
+                      builder: (context, _, _) => _line(
+                        context,
+                        lt("缩放"),
+                        s.mode.isScrollMode
+                            ? lt("宽度 {0}%", [(s.stripZoom * 100).round()])
+                            : '${(s.tr.scale * 100).round()}%',
+                      ),
                     ),
                     _line(context, lt("大小"), formatBytes(entry.size)),
                     _line(context, lt("修改"), formatDate(entry.modified)),
                     if (img != null && img.animated)
-                      _line(
-                        context,
-                        s.animPlaying ? lt("播放中") : lt("已暂停"),
-                        lt("第 {0} / {1}{2} 帧", [
-                          s.frameIndex + 1,
-                          img.frameCount,
-                          img.truncatedFrames ? '+' : '',
-                        ]),
-                        highlight: true,
+                      ValueListenableBuilder<int>(
+                        valueListenable: s.frameTick,
+                        builder: (context, _, _) => _line(
+                          context,
+                          s.animPlaying ? lt("播放中") : lt("已暂停"),
+                          lt("第 {0} / {1}{2} 帧", [
+                            s.frameIndex + 1,
+                            img.frameCount,
+                            img.truncatedFrames ? '+' : '',
+                          ]),
+                          highlight: true,
+                        ),
                       ),
                     _line(
                       context,

@@ -80,6 +80,7 @@ jobs:
           Copy-Item README.md "$out/README.md" -Force
           Get-ChildItem $out | Select-Object Name, Length
           if (-not (Test-Path "$out/${{ env.APP_NAME }}.exe")) { throw "缺少 ${{ env.APP_NAME }}.exe" }
+          if (-not (Test-Path "$out/lime_native.dll")) { throw "缺少 lime_native.dll" }
           if (-not (Test-Path "$out/setup.bat")) { throw "缺少 setup.bat" }
           if (-not (Test-Path "$out/assoc/setup.ps1")) { throw "缺少 assoc/setup.ps1" }
 

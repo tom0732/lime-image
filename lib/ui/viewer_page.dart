@@ -347,7 +347,10 @@ class _ViewerPageState extends State<ViewerPage>
                                     !s.showGrid)
                                   _statusPanelSlot(),
                                 Positioned.fill(
-                                  child: Hud(message: s.hudMessage),
+                                  child: ValueListenableBuilder<String?>(
+                                    valueListenable: s.hudNotifier,
+                                    builder: (_, msg, _) => Hud(message: msg),
+                                  ),
                                 ),
                                 if (_dragging)
                                   Positioned.fill(

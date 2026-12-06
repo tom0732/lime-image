@@ -1,0 +1,8 @@
+LIBRARY lime_native
+EXPORTS
+    lime_move_to_trash
+    lime_reveal_in_explorer
+    lime_open_with_system
+    lime_copy_rgba_to_clipboard
+    lime_copy_file_image_to_clipboard
+    lime_free

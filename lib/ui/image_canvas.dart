@@ -25,6 +25,7 @@ class ImagePainter extends CustomPainter {
     required this.frameIndex,
     required this.gap,
     required this.rtl,
+    this.opacity = 1.0,
   });
 
   final DecodedImage image;
@@ -38,6 +39,7 @@ class ImagePainter extends CustomPainter {
   final int frameIndex;
   final double gap;
   final bool rtl;
+  final double opacity;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -58,6 +60,14 @@ class ImagePainter extends CustomPainter {
     final paint = Paint()
       ..filterQuality = quality
       ..isAntiAlias = quality != FilterQuality.none;
+    if (opacity < 1.0) {
+      paint.color = Color.fromARGB(
+        (opacity.clamp(0.0, 1.0) * 255).round(),
+        255,
+        255,
+        255,
+      );
+    }
 
     canvas.save();
     canvas.translate(offset.dx, offset.dy);
@@ -103,7 +113,8 @@ class ImagePainter extends CustomPainter {
       old.quality != quality ||
       old.frameIndex != frameIndex ||
       old.gap != gap ||
-      old.rtl != rtl;
+      old.rtl != rtl ||
+      old.opacity != opacity;
 }
 
 class _CanvasSnapshot {
@@ -394,16 +405,17 @@ class _ImageCanvasState extends State<ImageCanvas>
           animation: _enter,
           builder: (context, _) {
             final t = Curves.easeOutCubic.transform(_enter.value);
-            final canvas = _liveCanvas(quality);
             final previous = _previous;
-            if (previous == null || previous.image.disposed) {
-              return canvas;
+            if (previous == null ||
+                previous.image.disposed ||
+                s.settings.transition == TransitionType.none) {
+              return _liveCanvas(quality);
             }
             return Stack(
               fit: StackFit.expand,
               children: [
-                _transitionOut(_snapshotCanvas(previous), t),
-                _transitionIn(canvas, t),
+                _transitionOut(_snapshotCanvas(previous, opacity: 1 - t), t),
+                _transitionIn(_liveCanvas(quality, opacity: t), t),
               ],
             );
           },
@@ -412,74 +424,70 @@ class _ImageCanvasState extends State<ImageCanvas>
     );
   }
 
-  Widget _liveCanvas(FilterQuality quality) => RepaintBoundary(
-    child: ValueListenableBuilder<int>(
-      valueListenable: s.transformTick,
-      builder: (context, _, _) => CustomPaint(
+  Widget _liveCanvas(FilterQuality quality, {double opacity = 1.0}) {
+    return RepaintBoundary(
+      child: ValueListenableBuilder<int>(
+        valueListenable: s.transformTick,
+        builder: (context, _, _) => CustomPaint(
+          painter: ImagePainter(
+            image: s.image!,
+            second: s.mode == ViewMode.doublePage ? s.secondImage : null,
+            scale: s.tr.scale,
+            offset: s.tr.offset,
+            quarter: s.totalQuarter,
+            flipH: s.totalFlipH,
+            flipV: s.totalFlipV,
+            quality: quality,
+            frameIndex: s.frameIndex,
+            gap: s.settings.pageGap,
+            rtl: s.settings.readingDirection == ReadingDirection.rtl,
+            opacity: opacity,
+          ),
+          size: Size.infinite,
+        ),
+      ),
+    );
+  }
+
+  Widget _snapshotCanvas(_CanvasSnapshot snap, {double opacity = 1.0}) {
+    return RepaintBoundary(
+      child: CustomPaint(
         painter: ImagePainter(
-          image: s.image!,
-          second: s.mode == ViewMode.doublePage ? s.secondImage : null,
-          scale: s.tr.scale,
-          offset: s.tr.offset,
-          quarter: s.totalQuarter,
-          flipH: s.totalFlipH,
-          flipV: s.totalFlipV,
-          quality: quality,
-          frameIndex: s.frameIndex,
-          gap: s.settings.pageGap,
-          rtl: s.settings.readingDirection == ReadingDirection.rtl,
+          image: snap.image,
+          second: snap.second,
+          scale: snap.scale,
+          offset: snap.offset,
+          quarter: snap.quarter,
+          flipH: snap.flipH,
+          flipV: snap.flipV,
+          quality: snap.quality,
+          frameIndex: snap.frameIndex,
+          gap: snap.gap,
+          rtl: snap.rtl,
+          opacity: opacity,
         ),
         size: Size.infinite,
       ),
-    ),
-  );
-
-  Widget _snapshotCanvas(_CanvasSnapshot snap) => RepaintBoundary(
-    child: CustomPaint(
-      painter: ImagePainter(
-        image: snap.image,
-        second: snap.second,
-        scale: snap.scale,
-        offset: snap.offset,
-        quarter: snap.quarter,
-        flipH: snap.flipH,
-        flipV: snap.flipV,
-        quality: snap.quality,
-        frameIndex: snap.frameIndex,
-        gap: snap.gap,
-        rtl: snap.rtl,
-      ),
-      size: Size.infinite,
-    ),
-  );
+    );
+  }
 
   Widget _transitionIn(Widget child, double t) {
     switch (s.settings.transition) {
       case TransitionType.none:
-        return child;
       case TransitionType.fade:
-        return Opacity(opacity: t, child: child);
+        return child;
       case TransitionType.slide:
-        return Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset((1 - t) * 36, 0),
-            child: child,
-          ),
+        return Transform.translate(
+          offset: Offset((1 - t) * 36, 0),
+          child: child,
         );
       case TransitionType.slideVertical:
-        return Opacity(
-          opacity: t,
-          child: Transform.translate(
-            offset: Offset(0, (1 - t) * 36),
-            child: child,
-          ),
+        return Transform.translate(
+          offset: Offset(0, (1 - t) * 36),
+          child: child,
         );
       case TransitionType.scale:
-        return Opacity(
-          opacity: t,
-          child: Transform.scale(scale: 0.985 + 0.015 * t, child: child),
-        );
+        return Transform.scale(scale: 0.985 + 0.015 * t, child: child);
     }
   }
 
@@ -488,22 +496,13 @@ class _ImageCanvasState extends State<ImageCanvas>
       case TransitionType.none:
         return const SizedBox.shrink();
       case TransitionType.fade:
-        return Opacity(opacity: 1 - t, child: child);
+        return child;
       case TransitionType.slide:
-        return Opacity(
-          opacity: 1 - t,
-          child: Transform.translate(offset: Offset(-20 * t, 0), child: child),
-        );
+        return Transform.translate(offset: Offset(-20 * t, 0), child: child);
       case TransitionType.slideVertical:
-        return Opacity(
-          opacity: 1 - t,
-          child: Transform.translate(offset: Offset(0, -20 * t), child: child),
-        );
+        return Transform.translate(offset: Offset(0, -20 * t), child: child);
       case TransitionType.scale:
-        return Opacity(
-          opacity: 1 - t,
-          child: Transform.scale(scale: 1.0 + 0.01 * t, child: child),
-        );
+        return Transform.scale(scale: 1.0 + 0.01 * t, child: child);
     }
   }
 
