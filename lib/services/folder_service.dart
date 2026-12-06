@@ -374,10 +374,10 @@ class FolderService extends ChangeNotifier {
       if (flat) {
         await _sortFlatNaturalAsync(asc);
       } else {
-        final names = [for (final e in entries) e.name];
+        final names = entries.map((e) => e.name).toList();
         final order = await WinNative.sortNaturalIndices(names, ascending: asc);
         if (order != null && order.length == entries.length) {
-          entries = [for (final i in order) entries[i]];
+          entries = order.map((i) => entries[i]).toList();
           return;
         }
       }
@@ -398,7 +398,7 @@ class FolderService extends ChangeNotifier {
         ascending: ascending,
       );
       if (order != null && order.length == dirKeys.length) {
-        final sortedKeys = [for (final i in order) dirKeys[i]];
+        final sortedKeys = order.map((i) => dirKeys[i]).toList();
         dirKeys
           ..clear()
           ..addAll(sortedKeys);
@@ -412,7 +412,7 @@ class FolderService extends ChangeNotifier {
     Future<void> appendGroup(List<FileEntry> list) async {
       if (list.length > 256) {
         final order = await WinNative.sortNaturalIndices(
-          [for (final e in list) e.name],
+          list.map((e) => e.name).toList(),
           ascending: ascending,
         );
         if (order != null && order.length == list.length) {
@@ -423,7 +423,7 @@ class FolderService extends ChangeNotifier {
         }
       } else if (list.length > 1) {
         final order = WinNative.sortNaturalIndicesSync(
-          [for (final e in list) e.name],
+          list.map((e) => e.name).toList(),
           ascending: ascending,
         );
         if (order != null && order.length == list.length) {
@@ -459,11 +459,11 @@ class FolderService extends ChangeNotifier {
             !flat &&
             entries.length > 1) {
           final order = WinNative.sortNaturalIndicesSync(
-            [for (final e in entries) e.name],
+            entries.map((e) => e.name).toList(),
             ascending: settings.sortAscending,
           );
           if (order != null && order.length == entries.length) {
-            entries = [for (final i in order) entries[i]];
+            entries = order.map((i) => entries[i]).toList();
             return;
           }
         }

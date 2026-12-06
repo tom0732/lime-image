@@ -117,8 +117,8 @@ void main() {
       final f2 = File(p.join(dir.path, 'b.jpg'))
         ..writeAsBytesSync(_minimalJpeg(30, 40));
       File(p.join(dir.path, 'note.txt')).writeAsStringSync('ignore');
-      File(p.join(dir.path, '.hidden.png'))
-        ..writeAsBytesSync(_minimalPngHeader(5, 5));
+      final hidden = File(p.join(dir.path, '.hidden.png'));
+      hidden.writeAsBytesSync(_minimalPngHeader(5, 5));
       final fSub = File(p.join(sub.path, 'c.bmp'))
         ..writeAsBytesSync(_minimalBmp(4, 6));
 
@@ -144,14 +144,8 @@ void main() {
       );
       expect(recHidden, isNotNull);
       expect(recHidden!.length, 4);
-      expect(
-        recHidden.any((e) => p.equals(e.path, fSub.path)),
-        isTrue,
-      );
-      expect(
-        recHidden.any((e) => p.basename(e.path) == '.hidden.png'),
-        isTrue,
-      );
+      expect(recHidden.any((e) => p.equals(e.path, fSub.path)), isTrue);
+      expect(recHidden.any((e) => p.basename(e.path) == '.hidden.png'), isTrue);
     } finally {
       await dir.delete(recursive: true);
     }
@@ -165,13 +159,13 @@ void main() {
     final ascIdx = WinNative.sortNaturalIndicesSync(names, ascending: true);
     expect(ascIdx, isNotNull);
     expect(
-      [for (final i in ascIdx!) names[i]],
+      ascIdx!.map((i) => names[i]).toList(),
       ['a.png', 'img1.jpg', 'img2.jpg', 'img10.jpg'],
     );
 
     final descIdx = WinNative.sortNaturalIndicesSync(names, ascending: false);
     expect(
-      [for (final i in descIdx!) names[i]],
+      descIdx!.map((i) => names[i]).toList(),
       ['img10.jpg', 'img2.jpg', 'img1.jpg', 'a.png'],
     );
 
@@ -207,14 +201,7 @@ void main() {
         bad.path,
         missing,
       ]);
-      expect(sizes, [
-        (17, 29),
-        (12, 34),
-        (8, 14),
-        (64, 48),
-        (0, 0),
-        (0, 0),
-      ]);
+      expect(sizes, [(17, 29), (12, 34), (8, 14), (64, 48), (0, 0), (0, 0)]);
     } finally {
       await dir.delete(recursive: true);
     }

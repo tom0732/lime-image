@@ -244,14 +244,15 @@ class _ThumbJob {
 ///  4. 独立缩略图 LRU + LIFO 限流队列，不冲刷主图缓存
 class ImageService {
   ImageService(this.settings, {int? prefetchConcurrency})
-    : prefetchConcurrency =
-          prefetchConcurrency ??
-          math.min(3, math.max(2, Platform.numberOfProcessors ~/ 4)),
+    : prefetchConcurrency = prefetchConcurrency ?? _defaultPrefetch(),
       registry = DecoderRegistry(
         ffmpegPath: settings.ffmpegPath,
         useIsolates: settings.decodeInIsolate,
         isolateCount: settings.decodeIsolateCount,
       );
+
+  static int _defaultPrefetch() =>
+      math.min(3, math.max(2, Platform.numberOfProcessors ~/ 4));
 
   Settings settings;
   final int prefetchConcurrency;
@@ -680,11 +681,7 @@ class ImageService {
     _pumpThumbQueue();
   }
 
-  Future<ui.Image> _uploadRawBgra(
-    Uint8List bgra,
-    int width,
-    int height,
-  ) async {
+  Future<ui.Image> _uploadRawBgra(Uint8List bgra, int width, int height) async {
     final buffer = await ui.ImmutableBuffer.fromUint8List(bgra);
     final desc = ui.ImageDescriptor.raw(
       buffer,

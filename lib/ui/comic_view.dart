@@ -179,8 +179,7 @@ class _StripCanvasState extends State<_StripCanvas> {
               targetWidth: _baseWidth.round().clamp(1, 1024),
             );
             if (!mounted || generation != _generation) return;
-            final a =
-                decoded.displayWidth / math.max(1, decoded.displayHeight);
+            final a = decoded.displayWidth / math.max(1, decoded.displayHeight);
             aspects[idx] = (a.isFinite && a > 0) ? a : 0.7;
           } catch (_) {
             aspects[idx] = 0.7;

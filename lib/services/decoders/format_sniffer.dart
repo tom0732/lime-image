@@ -222,6 +222,7 @@ class FormatSniffer {
         8 + ByteData.sublistView(riff).getUint32(4, Endian.little),
       );
       var pos = 12;
+      var hasVp8x = false;
       while (pos + 8 <= riffEnd) {
         await raf.setPosition(pos);
         final hdr = await raf.read(8);
@@ -240,8 +241,9 @@ class FormatSniffer {
           final parsed = _parseWebpExifPayload(payload, 0, payload.length);
           return parsed ?? 1;
         }
-        // 'VP8 ' / 'VP8L' 说明无 VP8X 扩展，不可能有 EXIF
-        if (hdr[0] == 0x56 &&
+        // 仅在无 VP8X 扩展头时遇到 'VP8 ' / 'VP8L' 才可确定不含 EXIF
+        if (!hasVp8x &&
+            hdr[0] == 0x56 &&
             hdr[1] == 0x50 &&
             hdr[2] == 0x38 &&
             (hdr[3] == 0x20 || hdr[3] == 0x4C)) {
@@ -252,6 +254,7 @@ class FormatSniffer {
             hdr[2] == 0x38 &&
             hdr[3] == 0x58 &&
             chunkSize >= 1) {
+          hasVp8x = true;
           final flags = await raf.readByte();
           if (flags >= 0 && (flags & 0x08) == 0) return 1;
         }
@@ -324,12 +327,14 @@ class FormatSniffer {
     final bd = ByteData.sublistView(b);
     final riffTotal = 8 + bd.getUint32(4, Endian.little);
     var pos = 12;
+    var hasVp8x = false;
     while (pos + 8 <= b.length && pos < riffTotal) {
       final chunkSize = bd.getUint32(pos + 4, Endian.little);
       final dataStart = pos + 8;
       final dataEnd = dataStart + chunkSize;
-      // 'VP8 ' / 'VP8L' 没有扩展头，不含 EXIF
-      if (b[pos] == 0x56 &&
+      // 仅在无 VP8X 扩展头时遇到 'VP8 ' / 'VP8L' 才可确定不含 EXIF
+      if (!hasVp8x &&
+          b[pos] == 0x56 &&
           b[pos + 1] == 0x50 &&
           b[pos + 2] == 0x38 &&
           (b[pos + 3] == 0x20 || b[pos + 3] == 0x4C)) {
@@ -339,6 +344,7 @@ class FormatSniffer {
           b[pos + 1] == 0x50 &&
           b[pos + 2] == 0x38 &&
           b[pos + 3] == 0x58) {
+        hasVp8x = true;
         if (dataStart >= b.length) return null;
         if ((b[dataStart] & 0x08) == 0) return 1;
       }

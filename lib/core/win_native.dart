@@ -17,63 +17,72 @@ typedef _CopyRgbaDart = int Function(Pointer<Uint8>, int, int);
 typedef _FreeNative = Void Function(Pointer<Void>);
 typedef _FreeDart = void Function(Pointer<Void>);
 
-typedef _ScanDirNative =
-    Int32 Function(
-      Pointer<Utf16>,
-      Int32,
-      Int32,
-      Pointer<Utf16>,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Uint32>,
-    );
-typedef _ScanDirDart =
-    int Function(
-      Pointer<Utf16>,
-      int,
-      int,
-      Pointer<Utf16>,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Uint32>,
-    );
+typedef _ScanDirNative = Int32 Function(
+  Pointer<Utf16>,
+  Int32,
+  Int32,
+  Pointer<Utf16>,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Uint32>,
+);
+typedef _ScanDirDart = int Function(
+  Pointer<Utf16>,
+  int,
+  int,
+  Pointer<Utf16>,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Uint32>,
+);
 
-typedef _NaturalCompareNative =
-    Int32 Function(Pointer<Utf16>, Pointer<Utf16>);
+typedef _NaturalCompareNative = Int32 Function(Pointer<Utf16>, Pointer<Utf16>);
 typedef _NaturalCompareDart = int Function(Pointer<Utf16>, Pointer<Utf16>);
 
-typedef _SortIndicesNative =
-    Int32 Function(
-      Pointer<Uint8>,
-      Uint32,
-      Int32,
-      Int32,
-      Pointer<Int32>,
-    );
-typedef _SortIndicesDart =
-    int Function(Pointer<Uint8>, int, int, int, Pointer<Int32>);
+typedef _SortIndicesNative = Int32 Function(
+  Pointer<Uint8>,
+  Uint32,
+  Int32,
+  Int32,
+  Pointer<Int32>,
+);
+typedef _SortIndicesDart = int Function(
+  Pointer<Uint8>,
+  int,
+  int,
+  int,
+  Pointer<Int32>,
+);
 
-typedef _ShellThumbNative =
-    Int32 Function(
-      Pointer<Utf16>,
-      Int32,
-      Int32,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Int32>,
-      Pointer<Int32>,
-    );
-typedef _ShellThumbDart =
-    int Function(
-      Pointer<Utf16>,
-      int,
-      int,
-      Pointer<Pointer<Uint8>>,
-      Pointer<Int32>,
-      Pointer<Int32>,
-    );
+typedef _ShellThumbNative = Int32 Function(
+  Pointer<Utf16>,
+  Int32,
+  Int32,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+);
+typedef _ShellThumbDart = int Function(
+  Pointer<Utf16>,
+  int,
+  int,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+);
 
-typedef _ProbeSizesNative =
-    Int32 Function(Pointer<Uint8>, Uint32, Int32, Int32, Pointer<Int32>);
-typedef _ProbeSizesDart =
-    int Function(Pointer<Uint8>, int, int, int, Pointer<Int32>);
+typedef _ProbeSizesNative = Int32 Function(
+  Pointer<Uint8>,
+  Uint32,
+  Int32,
+  Int32,
+  Pointer<Int32>,
+);
+typedef _ProbeSizesDart = int Function(
+  Pointer<Uint8>,
+  int,
+  int,
+  int,
+  Pointer<Int32>,
+);
 
 class NativeDirEntry {
   const NativeDirEntry({
@@ -433,13 +442,7 @@ class WinNative {
       if (packed.isNotEmpty) {
         inPtr.asTypedList(packed.length).setAll(0, packed);
       }
-      final ok = fn(
-        inPtr,
-        packed.length,
-        count,
-        ascending ? 1 : 0,
-        outIdx,
-      );
+      final ok = fn(inPtr, packed.length, count, ascending ? 1 : 0, outIdx);
       if (ok == 0) return null;
       return List<int>.from(outIdx.asTypedList(count));
     } finally {
