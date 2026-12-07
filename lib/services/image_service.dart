@@ -1378,9 +1378,7 @@ class ImageService {
             f = await codec.getNextFrame();
           } catch (e) {
             if (frames.isEmpty) rethrow;
-            debugPrint(
-              '[lime image] 动图第 $i 帧解码失败，保留前 ${frames.length} 帧: $e',
-            );
+            debugPrint('[lime image] 动图第 $i 帧解码失败，保留前 ${frames.length} 帧: $e');
             truncated = true;
             frameError = true;
             break;
