@@ -1261,10 +1261,7 @@ class ViewerState extends ChangeNotifier {
       _clearPendingOriginShift();
       return;
     }
-    final expectedVp = Size(
-      to.width,
-      math.max(1.0, to.height - _chromeHeight),
-    );
+    final expectedVp = Size(to.width, math.max(1.0, to.height - _chromeHeight));
     if (!force) {
       if (layoutViewport == null) return;
       final prevVp = Size(

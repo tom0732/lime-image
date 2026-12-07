@@ -220,10 +220,9 @@ void main() {
         ClickAction.leftRightPage,
       );
       // 兼容旧版未包含 leftClick 键的配置：回退为 ClickAction.none
-      final legacy = MouseBindings.fromJson(
-        {'wheel': 'zoom'},
-        MouseBindings.defaultsFor(ViewMode.comic),
-      );
+      final legacy = MouseBindings.fromJson({
+        'wheel': 'zoom',
+      }, MouseBindings.defaultsFor(ViewMode.comic));
       expect(legacy.leftClick, ClickAction.none);
     });
 

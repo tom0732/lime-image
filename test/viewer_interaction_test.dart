@@ -616,7 +616,7 @@ void main() {
       const wmChannel = MethodChannel('window_manager');
       final pendingBounds = <Completer<void>>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(wmChannel, (call) {
+          .setMockMethodCallHandler(wmChannel, (call) async {
             if (call.method == 'setBounds' ||
                 call.method == 'setSize' ||
                 call.method == 'setPosition') {
@@ -703,11 +703,7 @@ void main() {
       final imgB = _makeDecoded(800, 600);
       final imgC = _makeDecoded(800, 600);
       final folder = FolderService(settingsService.settings)
-        ..entries = [
-          FileEntry('a.png'),
-          FileEntry('b.png'),
-          FileEntry('c.png'),
-        ]
+        ..entries = [FileEntry('a.png'), FileEntry('b.png'), FileEntry('c.png')]
         ..index = 1;
       final images = _FakeImages({'a.png': imgA, 'b.png': imgB, 'c.png': imgC});
       final state =
