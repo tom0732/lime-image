@@ -27,9 +27,10 @@ void main() {
           .allMatches(header)
           .map((m) => m.group(1)!)
           .toSet();
-      final toKeys = RegExp(
-        r"'([a-zA-Z0-9_]+)':",
-      ).allMatches(toPart).map((m) => m.group(1)!).toSet();
+      final toKeys = RegExp(r"'([a-zA-Z0-9_]+)':")
+          .allMatches(toPart)
+          .map((m) => m.group(1)!)
+          .toSet();
       final fromKeys = RegExp(
         r"(?:\b[dib]\(\s*|j\[\s*|containsKey\(\s*)'([a-zA-Z0-9_]+)'",
       ).allMatches(fromPart).map((m) => m.group(1)!).toSet();
@@ -65,12 +66,14 @@ void main() {
           .allMatches(header)
           .map((m) => m.group(1)!)
           .toSet();
-      final toKeys = RegExp(
-        r"'([a-zA-Z0-9_]+)':",
-      ).allMatches(toPart).map((m) => m.group(1)!).toSet();
-      final fromKeys = RegExp(
-        r"(?:\b[bins]\(\s*|j\[\s*)'([a-zA-Z0-9_]+)'",
-      ).allMatches(fromPart).map((m) => m.group(1)!).toSet();
+      final toKeys = RegExp(r"'([a-zA-Z0-9_]+)':")
+          .allMatches(toPart)
+          .map((m) => m.group(1)!)
+          .toSet();
+      final fromKeys = RegExp(r"(?:\b[bins]\(\s*|j\[\s*)'([a-zA-Z0-9_]+)'")
+          .allMatches(fromPart)
+          .map((m) => m.group(1)!)
+          .toSet();
 
       expect(declared, isNotEmpty);
       expect(

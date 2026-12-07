@@ -7,11 +7,12 @@ import 'package:limeimage/core/utils.dart';
 import 'package:limeimage/models/enums.dart';
 import 'package:limeimage/models/settings.dart';
 
-List<File> _dartFiles(String dir) => Directory(dir)
-    .listSync(recursive: true)
-    .whereType<File>()
-    .where((f) => f.path.endsWith('.dart'))
-    .toList();
+List<File> _dartFiles(String dir) =>
+    Directory(dir)
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.dart'))
+        .toList();
 
 String _stripLineComments(String source) => source
     .split('\n')
@@ -155,48 +156,49 @@ void main() {
   group('跨语言配置与扩展名一致性', () {
     test('缩略图插件 CLSID 与扩展名在 C++ 与 PowerShell 间一致', () {
       final cpp = File('windows/thumb/thumb_provider.cpp').readAsStringSync();
-      final ps1 = File(
-        'packaging/windows/assoc/register-limeimage.ps1',
-      ).readAsStringSync();
+      final ps1 = File('packaging/windows/assoc/register-limeimage.ps1')
+          .readAsStringSync();
 
-      final cppClsid = RegExp(
-        r'kClsidStr\[\]\s*=\s*L"([^"]+)"',
-      ).firstMatch(cpp)?.group(1);
-      final psClsid = RegExp(
-        r"\$thumbClsid\s*=\s*'([^']+)'",
-      ).firstMatch(ps1)?.group(1);
+      final cppClsid = RegExp(r'kClsidStr\[\]\s*=\s*L"([^"]+)"')
+          .firstMatch(cpp)
+          ?.group(1);
+      final psClsid = RegExp(r"\$thumbClsid\s*=\s*'([^']+)'")
+          .firstMatch(ps1)
+          ?.group(1);
       expect(cppClsid, isNotNull);
       expect(psClsid, cppClsid);
 
-      final cppCategory = RegExp(
-        r'kThumbHandlerCategory\[\]\s*=\s*L"([^"]+)"',
-      ).firstMatch(cpp)?.group(1);
-      final psCategory = RegExp(
-        r"\$thumbCategory\s*=\s*'([^']+)'",
-      ).firstMatch(ps1)?.group(1);
+      final cppCategory = RegExp(r'kThumbHandlerCategory\[\]\s*=\s*L"([^"]+)"')
+          .firstMatch(cpp)
+          ?.group(1);
+      final psCategory = RegExp(r"\$thumbCategory\s*=\s*'([^']+)'")
+          .firstMatch(ps1)
+          ?.group(1);
       expect(cppCategory, isNotNull);
       expect(psCategory, cppCategory);
 
       final cppExtBlock = cpp.split('kExtensions[]')[1].split('};')[0];
-      final cppExts = RegExp(
-        r'L"(\.[a-z0-9]+)"',
-      ).allMatches(cppExtBlock).map((m) => m.group(1)!).toSet();
+      final cppExts = RegExp(r'L"(\.[a-z0-9]+)"')
+          .allMatches(cppExtBlock)
+          .map((m) => m.group(1)!)
+          .toSet();
       final psExtLine = ps1.split(r'$thumbExts')[1].split('\n').first;
-      final psExts = RegExp(
-        r"'(\.[a-z0-9]+)'",
-      ).allMatches(psExtLine).map((m) => m.group(1)!).toSet();
+      final psExts = RegExp(r"'(\.[a-z0-9]+)'")
+          .allMatches(psExtLine)
+          .map((m) => m.group(1)!)
+          .toSet();
       expect(cppExts, isNotEmpty);
       expect(psExts, cppExts);
     });
 
     test('Windows 文件关联扩展名覆盖全部 kKnownImageExtensions 且批量菜单排除 .cbz', () {
-      final ps1 = File(
-        'packaging/windows/assoc/register-limeimage.ps1',
-      ).readAsStringSync();
+      final ps1 = File('packaging/windows/assoc/register-limeimage.ps1')
+          .readAsStringSync();
       final extBlock = ps1.split(r'$Extensions = @(')[1].split('),')[0];
-      final psExts = RegExp(
-        r"'(\.[a-z0-9]+)'",
-      ).allMatches(extBlock).map((m) => m.group(1)!).toSet();
+      final psExts = RegExp(r"'(\.[a-z0-9]+)'")
+          .allMatches(extBlock)
+          .map((m) => m.group(1)!)
+          .toSet();
 
       final missing = kKnownImageExtensions.difference(psExts);
       expect(
@@ -213,17 +215,17 @@ void main() {
 
     test('C++ 启动引导与 PS1 脚本读取的 settings.json 键均存在于 Settings.toJson()', () {
       final jsonKeys = Settings().toJson().keys.toSet();
-      final cpp = File(
-        'windows/runner/startup_bootstrap.cpp',
-      ).readAsStringSync();
+      final cpp = File('windows/runner/startup_bootstrap.cpp')
+          .readAsStringSync();
       final fnMatch = RegExp(
         r'StartupSettings LoadStartupSettings\(\)\s*\{([\s\S]*?)\n\}',
       ).firstMatch(cpp);
       expect(fnMatch, isNotNull);
 
-      final bootKeys = RegExp(
-        r'key == "([^"]+)"',
-      ).allMatches(fnMatch!.group(1)!).map((m) => m.group(1)!).toSet();
+      final bootKeys = RegExp(r'key == "([^"]+)"')
+          .allMatches(fnMatch!.group(1)!)
+          .map((m) => m.group(1)!)
+          .toSet();
       expect(bootKeys, isNotEmpty);
       for (final key in bootKeys) {
         expect(
@@ -235,9 +237,8 @@ void main() {
       expect(InstanceMode.reuse.name, 'reuse');
       expect(StartupPlacement.remember.name, 'remember');
 
-      final ps1 = File(
-        'packaging/windows/assoc/register-limeimage.ps1',
-      ).readAsStringSync();
+      final ps1 = File('packaging/windows/assoc/register-limeimage.ps1')
+          .readAsStringSync();
       expect(ps1, contains('.language'));
       expect(jsonKeys, contains('language'));
     });
