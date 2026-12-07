@@ -1,3 +1,4 @@
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -17,7 +18,6 @@ class _StubDecoder implements RawDecoder {
     required this.priority,
     required this.formats,
     required this.onDecode,
-    this.available = true,
   });
 
   @override
@@ -25,12 +25,11 @@ class _StubDecoder implements RawDecoder {
   @override
   final int priority;
   final Set<ImageFormat> formats;
-  final bool available;
   final Future<RawImageData> Function(String path, int targetWidth) onDecode;
   int calls = 0;
 
   @override
-  Future<bool> isAvailable() async => available;
+  Future<bool> isAvailable() async => true;
 
   @override
   bool supports(ImageFormat fmt) => formats.contains(fmt);

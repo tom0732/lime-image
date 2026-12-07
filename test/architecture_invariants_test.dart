@@ -82,9 +82,9 @@ void main() {
     });
 
     test('看图与批量转换单实例端口保持分离', () {
-      expect(PlatformOps.kViewerPort, 47823);
+      expect(SingleInstance.kViewerPort, 47823);
       expect(kBatchPort, 47824);
-      expect(PlatformOps.kViewerPort, isNot(kBatchPort));
+      expect(SingleInstance.kViewerPort, isNot(kBatchPort));
     });
   });
 
