@@ -613,7 +613,11 @@ class ViewerState extends ChangeNotifier {
       case ViewMode.longStrip:
         tr.scale = fitScale(mode);
         tr.offset = Offset.zero;
-      default:
+      case ViewMode.autoFit:
+      case ViewMode.fitWidth:
+      case ViewMode.fitHeight:
+      case ViewMode.doublePage:
+      case ViewMode.originalSize:
         tr.scale = fitScale(mode);
         _centerContent();
     }

@@ -75,7 +75,12 @@ class MouseBindings {
           shiftWheel: WheelAction.switchImage,
           altWheel: WheelAction.scrollHorizontal,
         );
-      default:
+      case ViewMode.autoFit:
+      case ViewMode.focusLock:
+      case ViewMode.fitWidth:
+      case ViewMode.fitHeight:
+      case ViewMode.centerLock:
+      case ViewMode.originalSize:
         return MouseBindings(
           wheel: WheelAction.switchImage,
           ctrlWheel: WheelAction.zoom,

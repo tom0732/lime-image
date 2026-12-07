@@ -185,16 +185,12 @@ class FormatSniffer {
   /// 返回 `1..8` 表示已确定方向（含确定无 EXIF 返回 `1`）；
   /// 返回 `null` 表示 EXIF 数据可能超出 [head] 边界，需要由调用方按需回退读取。
   static int? parseExifOrientationFast(Uint8List head, ImageFormat format) {
-    switch (format) {
-      case ImageFormat.jpeg:
-        return _parseJpegExifOrientation(head);
-      case ImageFormat.tiff:
-        return _parseTiffOrientation(head, 0, head.length);
-      case ImageFormat.webp:
-        return _parseWebpExifOrientation(head);
-      default:
-        return 1;
-    }
+    return switch (format) {
+      ImageFormat.jpeg => _parseJpegExifOrientation(head),
+      ImageFormat.tiff => _parseTiffOrientation(head, 0, head.length),
+      ImageFormat.webp => _parseWebpExifOrientation(head),
+      _ => 1,
+    };
   }
 
   /// 对大 WebP 文件沿 RIFF chunk 直接 seek 到尾部的 `EXIF` chunk 并解析方向，

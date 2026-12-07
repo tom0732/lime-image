@@ -81,8 +81,10 @@ jobs:
           Get-ChildItem $out | Select-Object Name, Length
           if (-not (Test-Path "$out/${{ env.APP_NAME }}.exe")) { throw "缺少 ${{ env.APP_NAME }}.exe" }
           if (-not (Test-Path "$out/lime_native.dll")) { throw "缺少 lime_native.dll" }
+          if (-not (Test-Path "$out/lime_thumb.dll")) { throw "缺少 lime_thumb.dll" }
           if (-not (Test-Path "$out/setup.bat")) { throw "缺少 setup.bat" }
           if (-not (Test-Path "$out/assoc/setup.ps1")) { throw "缺少 assoc/setup.ps1" }
+          if (-not (Test-Path "$out/assoc/register-limeimage.ps1")) { throw "缺少 assoc/register-limeimage.ps1" }
 
       - uses: actions/upload-artifact@v4
         with:

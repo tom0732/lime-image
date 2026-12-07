@@ -4,9 +4,12 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:limeimage/batch/convert_preset.dart';
+import 'package:limeimage/batch/engine/convert_engine.dart';
 import 'package:limeimage/l10n/strings.dart';
 import 'package:limeimage/l10n/translations.dart';
 import 'package:limeimage/models/app_action.dart';
+import 'package:limeimage/models/enums.dart';
 import 'package:limeimage/models/settings.dart';
 import 'package:limeimage/services/folder_service.dart';
 import 'package:limeimage/services/image_service.dart';
@@ -86,14 +89,31 @@ void main() {
         expect(actual, expected, reason: entry.key);
       }
     }
-    // Guard the migrated UI and action keys against accidental missing entries.
-    final sourceKeys = RegExp(r'''lt\(\s*["']([^"']+)["']''');
-    for (final file in [
-      ...Directory('lib/ui').listSync().whereType<File>(),
-      File('lib/state/viewer_state.dart'),
-    ]) {
+    // Guard all lib/ lt(...) keys (including lib/ui/batch and lib/batch) and
+    // keep tool/translations.tsv in lockstep with generated translations.dart.
+    final tsvKeys = File('tool/translations.tsv')
+        .readAsLinesSync()
+        .where((line) => line.isNotEmpty)
+        .map((line) => line.split('|').first.replaceAll(r'\n', '\n'))
+        .toSet();
+    expect(
+      translations.keys.toSet(),
+      equals(tsvKeys),
+      reason: 'tool/translations.tsv 与 lib/l10n/translations.dart 未同步',
+    );
+
+    final sourceKeys = RegExp(r'''\blt\(\s*(?:'([^'\n$]+)'|"([^"\n$]+)")''');
+    final dartFiles = Directory('lib')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where(
+          (f) =>
+              f.path.endsWith('.dart') && !f.path.endsWith('translations.dart'),
+        );
+    for (final file in dartFiles) {
       for (final match in sourceKeys.allMatches(file.readAsStringSync())) {
-        final key = match[1]!.replaceAll(r'\n', '\n');
+        final raw = match[1] ?? match[2]!;
+        final key = raw.replaceAll(r'\n', '\n');
         expect(
           translations.containsKey(key),
           isTrue,
@@ -103,6 +123,43 @@ void main() {
     }
     for (final action in AppAction.values) {
       expect(translations.containsKey(action.label), isTrue);
+    }
+    for (final label in <String>[
+      for (final v in ViewMode.values) v.label,
+      for (final v in SortField.values) v.label,
+      for (final v in WheelAction.values) v.label,
+      for (final v in DragButton.values) v.label,
+      for (final v in TransitionType.values) v.label,
+      for (final v in BackgroundStyle.values) v.label,
+      for (final v in ThemePref.values) v.label,
+      for (final v in InstanceMode.values) v.label,
+      for (final v in Interpolation.values) v.label,
+      for (final v in StartupPlacement.values) v.label,
+      for (final v in DoubleClickAction.values) v.label,
+      for (final v in ReadingDirection.values) v.label,
+      for (final v in PanelCorner.values) v.label,
+      for (final v in ActionGroup.values) v.label,
+      for (final v in RotateScope.values) v.label,
+      for (final v in CropMode.values) v.label,
+      for (final v in ResizeMode.values) v.label,
+      for (final v in ResizeFilter.values) v.label,
+      OutputFormat.keep.label,
+      TiffCompression.none.label,
+      for (final v in AnimatedPolicy.values) v.label,
+      for (final v in OutputPlace.values) v.label,
+      for (final v in ConflictPolicy.values) v.label,
+      for (final v in MetadataPolicy.values) v.label,
+      for (final v in AfterRun.values) v.label,
+      // worker isolate 返回给界面 lt() 的中文状态/错误原文
+      '不支持 SVG',
+      '无法解码',
+      '动图',
+      '需要 ffmpeg',
+      kAlignWarning,
+      '已取消',
+      'ffmpeg 没有 AV1 编码器',
+    ]) {
+      expect(translations.containsKey(label), isTrue, reason: label);
     }
     AppStrings.language = AppLanguage.english;
     expect(AppAction.openSettings.label, 'Settings');

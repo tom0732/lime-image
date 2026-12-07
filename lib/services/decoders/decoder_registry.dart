@@ -63,15 +63,19 @@ class DecoderRegistry {
     String? ffmpegPath,
     bool useIsolates = true,
     int isolateCount = 0,
+    List<RawDecoder>? decoders,
   }) : _ffmpeg = FfmpegDecoder(explicitPath: ffmpegPath) {
     _useIsolates = useIsolates;
     _isolateCount = isolateCount;
-    _all = [
-      EmbeddedPreviewDecoder(),
-      if (Platform.isWindows) WicDecoder(),
-      if (Platform.isWindows) WinNativeDecoder(),
-      _ffmpeg,
-    ]..sort((a, b) => a.priority.compareTo(b.priority));
+    _all = decoders != null
+        ? List<RawDecoder>.of(decoders)
+        : [
+            EmbeddedPreviewDecoder(),
+            if (Platform.isWindows) WicDecoder(),
+            if (Platform.isWindows) WinNativeDecoder(),
+            _ffmpeg,
+          ];
+    _all.sort((a, b) => a.priority.compareTo(b.priority));
   }
 
   final FfmpegDecoder _ffmpeg;

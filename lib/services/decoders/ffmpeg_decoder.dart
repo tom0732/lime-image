@@ -133,25 +133,35 @@ class FfmpegDecoder implements RawDecoder {
     }
   }
 
+  /// 构造单帧 rawvideo RGBA 解码参数。
+  ///
+  /// 约定：
+  ///  1. 绝不走 PNG 中转，一律 `-f rawvideo -pix_fmt rgba pipe:1`；
+  ///  2. 绝不加 `-hwaccel`（单帧初始化成本反而慢 3 倍）；
+  ///  3. 缩放只缩不放且使用命名参数 + 单引号，避免转义逗号在不同工具链下失效。
+  static List<String> buildArgs(String path, int targetWidth) => <String>[
+    '-hide_banner',
+    // 保留 info 级别是刻意的：要从 stderr 里读出实际输出尺寸
+    '-loglevel',
+    'info',
+    '-nostdin',
+    '-i',
+    path,
+    '-frames:v',
+    '1',
+    if (targetWidth > 0) ...[
+      '-vf',
+      "scale=w='min(iw,$targetWidth)':h=-1:flags=lanczos",
+    ],
+    '-pix_fmt',
+    'rgba',
+    '-f',
+    'rawvideo',
+    'pipe:1',
+  ];
+
   Future<RawImageData> _run(String exe, String path, int targetWidth) async {
-    final args = <String>[
-      '-hide_banner',
-      // 保留 info 级别是刻意的：要从 stderr 里读出实际输出尺寸
-      '-loglevel', 'info',
-      '-nostdin',
-      '-i', path,
-      '-frames:v', '1',
-      // 只缩不放。用引号包住表达式而不是转义逗号：
-      // 'scale=min(iw\,W)' 在 Dart 源码里很容易因为转义层数弄错，
-      // 变成未转义的逗号 -> filterchain 解析失败。命名参数形式无此风险。
-      if (targetWidth > 0) ...[
-        '-vf',
-        "scale=w='min(iw,$targetWidth)':h=-1:flags=lanczos",
-      ],
-      '-pix_fmt', 'rgba',
-      '-f', 'rawvideo',
-      'pipe:1',
-    ];
+    final args = buildArgs(path, targetWidth);
 
     final proc = await Process.start(exe, args);
     // stdout 是二进制像素，stderr 是文本日志，必须并发读，否则管道会堵死
@@ -169,7 +179,7 @@ class FfmpegDecoder implements RawDecoder {
       throw DecoderException(id, 'ffmpeg 退出码 $code: ${_lastLine(log)}');
     }
 
-    final dims = _parseDims(log);
+    final dims = parseDims(log);
     if (dims == null) {
       throw DecoderException(id, '无法从 ffmpeg 输出解析尺寸: ${_lastLine(log)}');
     }
@@ -187,7 +197,7 @@ class FfmpegDecoder implements RawDecoder {
         : Uint8List.sublistView(bytes, 0, expect);
 
     // ffmpeg 的 rgba 是直通 alpha，Skia 要的是预乘，必须转
-    _premultiply(pixels);
+    premultiplyRgba(pixels);
 
     return RawImageData.pixels(
       frames: [pixels],
@@ -222,7 +232,7 @@ class FfmpegDecoder implements RawDecoder {
   ///
   /// 坐过的坑：rawvideo 会打印 fourcc `0x41424752`，宽松的正则会把
   /// 它当成 `0x414247` 这个尺寸。所以必须要求尺寸前面是逗号 + 空白。
-  static (int, int, int, int)? _parseDims(String log) {
+  static (int, int, int, int)? parseDims(String log) {
     final dimRe = RegExp(r',\s*(\d{1,6})x(\d{1,6})(?![\dxX])');
     final codecRe = RegExp(r'Video:\s*([A-Za-z0-9_]+)');
     int? natW, natH, outW, outH;
@@ -251,7 +261,7 @@ class FfmpegDecoder implements RawDecoder {
   }
 
   /// 直通 alpha -> 预乘。先扫一遍，全不透明就直接跳过写入。
-  static void _premultiply(Uint8List p) {
+  static void premultiplyRgba(Uint8List p) {
     var hasAlpha = false;
     for (var i = 3; i < p.length; i += 4) {
       if (p[i] != 255) {

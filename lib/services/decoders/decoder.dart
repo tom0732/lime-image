@@ -18,7 +18,7 @@ enum RawPixelFormat {
 ///  - [frames]   非空：已经是目标尺寸的原始像素。
 class RawImageData {
   RawImageData.encoded({
-    required this.encoded,
+    required Uint8List this.encoded,
     required this.naturalWidth,
     required this.naturalHeight,
     required this.decoderId,
@@ -26,7 +26,8 @@ class RawImageData {
     this.height = 0,
     this.orientation = 1,
     this.previewOnly = false,
-  }) : frames = const [],
+  }) : assert(encoded.isNotEmpty, 'encoded 字节不能为空'),
+       frames = const [],
        delays = const [],
        format = RawPixelFormat.bgra8888;
 
@@ -41,7 +42,13 @@ class RawImageData {
     List<Duration>? delays,
     this.orientation = 1,
     this.previewOnly = false,
-  }) : encoded = null,
+  }) : assert(frames.isNotEmpty, 'pixels 形态必须至少包含一帧'),
+       assert(width > 0 && height > 0, '像素尺寸必须为正'),
+       assert(
+         delays == null || delays.length == frames.length,
+         'delays 长度必须与 frames 一致',
+       ),
+       encoded = null,
        delays = delays ?? List<Duration>.filled(frames.length, Duration.zero);
 
   final Uint8List? encoded;

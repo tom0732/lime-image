@@ -82,6 +82,44 @@ const int wicBitmapTransformRotate0 = 0;
 const int wicComponentDecoder = 0x1;
 
 // ---------------------------------------------------------------------------
+// COM vtable 索引契约（来源：Windows SDK wincodec.h）
+// ---------------------------------------------------------------------------
+
+const int wicVtableIUnknownQueryInterface = 0;
+const int wicVtableIUnknownRelease = 2;
+const int wicVtableIUnknownMethodCount = 3;
+
+const int wicVtableFactoryCreateDecoderFromFilename = 3;
+const int wicVtableFactoryCreateFormatConverter = 10;
+const int wicVtableFactoryCreateBitmapScaler = 11;
+const int wicVtableFactoryCreateComponentEnumerator = 23;
+
+const int wicVtableDecoderGetFrameCount = 12;
+const int wicVtableDecoderGetFrame = 13;
+
+/// IWICBitmapSource 有 5 个方法（不可漏 GetResolution）：
+/// 3 GetSize / 4 GetPixelFormat / 5 GetResolution / 6 CopyPalette / 7 CopyPixels
+const int wicVtableBitmapSourceMethodCount = 5;
+const int wicVtableBitmapSourceGetSize = 3;
+const int wicVtableBitmapSourceCopyPixels = 7;
+const int wicVtableBitmapSourceDerivedStart =
+    wicVtableIUnknownMethodCount + wicVtableBitmapSourceMethodCount;
+
+const int wicVtableFrameGetMetadataReader = wicVtableBitmapSourceDerivedStart;
+const int wicVtableScalerInitialize = wicVtableBitmapSourceDerivedStart;
+const int wicVtableConverterInitialize = wicVtableBitmapSourceDerivedStart;
+
+const int wicVtableTransformCopyPixels = 3;
+const int wicVtableTransformGetClosestSize = 4;
+const int wicVtableTransformGetClosestPixelFormat = 5;
+
+const int wicVtableMetadataGetByName = 5;
+
+const int wicVtableEnumUnknownNext = 3;
+const int wicVtableComponentInfoGetFriendlyName = 10;
+const int wicVtableCodecInfoGetFileExtensions = 17;
+
+// ---------------------------------------------------------------------------
 // ole32 导出
 // ---------------------------------------------------------------------------
 
@@ -147,7 +185,7 @@ int comQueryInterface(
   Pointer<Void> obj,
   Pointer<GUID> iid,
   Pointer<Pointer<Void>> out,
-) => _slot(obj, 0)
+) => _slot(obj, wicVtableIUnknownQueryInterface)
     .cast<NativeFunction<_QueryInterfaceNative>>()
     .asFunction<
       int Function(Pointer<Void>, Pointer<GUID>, Pointer<Pointer<Void>>)
@@ -155,7 +193,7 @@ int comQueryInterface(
 
 int comRelease(Pointer<Void> obj) {
   if (obj == nullptr) return 0;
-  return _slot(obj, 2)
+  return _slot(obj, wicVtableIUnknownRelease)
       .cast<NativeFunction<_RefNative>>()
       .asFunction<int Function(Pointer<Void>)>()(obj);
 }
@@ -178,7 +216,7 @@ int wicCreateDecoderFromFilename(
   Pointer<Utf16> filename,
   int metadataOptions,
   Pointer<Pointer<Void>> out,
-) => _slot(factory, 3)
+) => _slot(factory, wicVtableFactoryCreateDecoderFromFilename)
     .cast<NativeFunction<_CreateDecoderFromFilenameNative>>()
     .asFunction<
       int Function(
@@ -201,7 +239,7 @@ int wicCreateFormatConverter(
   Pointer<Void> factory,
   Pointer<Pointer<Void>> out,
 ) =>
-    _slot(factory, 10)
+    _slot(factory, wicVtableFactoryCreateFormatConverter)
         .cast<NativeFunction<_CreateOneOutNative>>()
         .asFunction<int Function(Pointer<Void>, Pointer<Pointer<Void>>)>()(
       factory,
@@ -210,7 +248,7 @@ int wicCreateFormatConverter(
 
 /// CreateBitmapScaler = vtable 11
 int wicCreateBitmapScaler(Pointer<Void> factory, Pointer<Pointer<Void>> out) =>
-    _slot(factory, 11)
+    _slot(factory, wicVtableFactoryCreateBitmapScaler)
         .cast<NativeFunction<_CreateOneOutNative>>()
         .asFunction<int Function(Pointer<Void>, Pointer<Pointer<Void>>)>()(
       factory,
@@ -230,7 +268,7 @@ int wicCreateComponentEnumerator(
   int componentTypes,
   int options,
   Pointer<Pointer<Void>> out,
-) => _slot(factory, 23)
+) => _slot(factory, wicVtableFactoryCreateComponentEnumerator)
     .cast<NativeFunction<_CreateComponentEnumeratorNative>>()
     .asFunction<
       int Function(Pointer<Void>, int, int, Pointer<Pointer<Void>>)
@@ -244,7 +282,7 @@ typedef _GetUintOutNative = Int32 Function(Pointer<Void>, Pointer<Uint32>);
 
 /// GetFrameCount = vtable 12
 int wicGetFrameCount(Pointer<Void> decoder, Pointer<Uint32> out) =>
-    _slot(decoder, 12)
+    _slot(decoder, wicVtableDecoderGetFrameCount)
         .cast<NativeFunction<_GetUintOutNative>>()
         .asFunction<int Function(Pointer<Void>, Pointer<Uint32>)>()(
       decoder,
@@ -259,7 +297,7 @@ typedef _GetFrameNative = Int32 Function(
 
 /// GetFrame = vtable 13
 int wicGetFrame(Pointer<Void> decoder, int index, Pointer<Pointer<Void>> out) =>
-    _slot(decoder, 13)
+    _slot(decoder, wicVtableDecoderGetFrame)
         .cast<NativeFunction<_GetFrameNative>>()
         .asFunction<int Function(Pointer<Void>, int, Pointer<Pointer<Void>>)>()(
       decoder,
@@ -279,7 +317,7 @@ typedef _GetSizeNative = Int32 Function(
 
 /// GetSize = vtable 3
 int wicGetSize(Pointer<Void> src, Pointer<Uint32> w, Pointer<Uint32> h) =>
-    _slot(src, 3)
+    _slot(src, wicVtableBitmapSourceGetSize)
         .cast<NativeFunction<_GetSizeNative>>()
         .asFunction<
           int Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>)
@@ -303,7 +341,7 @@ int wicCopyPixels(
   int stride,
   int bufferSize,
   Pointer<Uint8> buffer,
-) => _slot(src, 7)
+) => _slot(src, wicVtableBitmapSourceCopyPixels)
     .cast<NativeFunction<_CopyPixelsNative>>()
     .asFunction<
       int Function(Pointer<Void>, Pointer<Void>, int, int, Pointer<Uint8>)
@@ -314,7 +352,7 @@ int wicFrameGetMetadataReader(
   Pointer<Void> frame,
   Pointer<Pointer<Void>> out,
 ) =>
-    _slot(frame, 8)
+    _slot(frame, wicVtableFrameGetMetadataReader)
         .cast<NativeFunction<_CreateOneOutNative>>()
         .asFunction<int Function(Pointer<Void>, Pointer<Pointer<Void>>)>()(
       frame,
@@ -339,7 +377,7 @@ int wicScalerInitialize(
   int width,
   int height,
   int mode,
-) => _slot(scaler, 8)
+) => _slot(scaler, wicVtableScalerInitialize)
     .cast<NativeFunction<_ScalerInitNative>>()
     .asFunction<
       int Function(Pointer<Void>, Pointer<Void>, int, int, int)
@@ -360,7 +398,7 @@ int wicConverterInitialize(
   Pointer<Void> source,
   Pointer<GUID> dstFormat,
 ) =>
-    _slot(conv, 8)
+    _slot(conv, wicVtableConverterInitialize)
         .cast<NativeFunction<_ConverterInitNative>>()
         .asFunction<
           int Function(
@@ -408,7 +446,7 @@ int wicTransformCopyPixels(
   int bufferSize,
   Pointer<Uint8> buffer,
 ) =>
-    _slot(xform, 3)
+    _slot(xform, wicVtableTransformCopyPixels)
         .cast<NativeFunction<_TransformCopyPixelsNative>>()
         .asFunction<
           int Function(
@@ -446,7 +484,7 @@ int wicGetClosestSize(
   Pointer<Void> xform,
   Pointer<Uint32> w,
   Pointer<Uint32> h,
-) => _slot(xform, 4)
+) => _slot(xform, wicVtableTransformGetClosestSize)
     .cast<NativeFunction<_GetClosestSizeNative>>()
     .asFunction<
       int Function(Pointer<Void>, Pointer<Uint32>, Pointer<Uint32>)
@@ -459,7 +497,7 @@ typedef _GetClosestPixelFormatNative = Int32 Function(
 
 /// GetClosestPixelFormat = vtable 5
 int wicGetClosestPixelFormat(Pointer<Void> xform, Pointer<GUID> fmt) =>
-    _slot(xform, 5)
+    _slot(xform, wicVtableTransformGetClosestPixelFormat)
         .cast<NativeFunction<_GetClosestPixelFormatNative>>()
         .asFunction<int Function(Pointer<Void>, Pointer<GUID>)>()(xform, fmt);
 
@@ -478,7 +516,7 @@ int wicGetMetadataByName(
   Pointer<Void> reader,
   Pointer<Utf16> name,
   Pointer<Void> propVariant,
-) => _slot(reader, 5)
+) => _slot(reader, wicVtableMetadataGetByName)
     .cast<NativeFunction<_GetMetadataByNameNative>>()
     .asFunction<
       int Function(Pointer<Void>, Pointer<Utf16>, Pointer<Void>)
@@ -501,7 +539,7 @@ int enumUnknownNext(
   int count,
   Pointer<Pointer<Void>> out,
   Pointer<Uint32> fetched,
-) => _slot(e, 3)
+) => _slot(e, wicVtableEnumUnknownNext)
     .cast<NativeFunction<_EnumNextNative>>()
     .asFunction<
       int Function(Pointer<Void>, int, Pointer<Pointer<Void>>, Pointer<Uint32>)
@@ -520,7 +558,7 @@ int wicInfoGetFriendlyName(
   int cch,
   Pointer<Utf16> buf,
   Pointer<Uint32> actual,
-) => _slot(info, 10)
+) => _slot(info, wicVtableComponentInfoGetFriendlyName)
     .cast<NativeFunction<_GetStringNative>>()
     .asFunction<
       int Function(Pointer<Void>, int, Pointer<Utf16>, Pointer<Uint32>)
@@ -532,7 +570,7 @@ int wicInfoGetFileExtensions(
   int cch,
   Pointer<Utf16> buf,
   Pointer<Uint32> actual,
-) => _slot(info, 17)
+) => _slot(info, wicVtableCodecInfoGetFileExtensions)
     .cast<NativeFunction<_GetStringNative>>()
     .asFunction<
       int Function(Pointer<Void>, int, Pointer<Utf16>, Pointer<Uint32>)

@@ -1,11 +1,53 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:ffi/ffi.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:limeimage/core/win_native.dart';
+import 'package:limeimage/services/decoders/decoder.dart';
 import 'package:limeimage/services/decoders/decoder_registry.dart';
 import 'package:limeimage/services/decoders/embedded_preview.dart';
+import 'package:limeimage/services/decoders/ffmpeg_decoder.dart';
 import 'package:limeimage/services/decoders/format_sniffer.dart';
+import 'package:limeimage/services/decoders/wic_ffi.dart';
+
+class _StubDecoder implements RawDecoder {
+  _StubDecoder({
+    required this.id,
+    required this.priority,
+    required this.formats,
+    required this.onDecode,
+    this.available = true,
+  });
+
+  @override
+  final String id;
+  @override
+  final int priority;
+  final Set<ImageFormat> formats;
+  final bool available;
+  final Future<RawImageData> Function(String path, int targetWidth) onDecode;
+  int calls = 0;
+
+  @override
+  Future<bool> isAvailable() async => available;
+
+  @override
+  bool supports(ImageFormat fmt) => formats.contains(fmt);
+
+  @override
+  Future<RawImageData> decode(
+    String path, {
+    required int targetWidth,
+    int maxFrames = 1,
+  }) {
+    calls++;
+    return onDecode(path, targetWidth);
+  }
+
+  @override
+  void dispose() {}
+}
 
 Uint8List _b(List<int> head, {int pad = 0}) =>
     Uint8List.fromList([...head, ...List.filled(pad, 0)]);
@@ -337,5 +379,252 @@ void main() {
       expect(r.frames.first.sublist(0, 4), [50, 100, 200, 255]);
       expect(reg.mainIsolateDecodes, 0);
     }, skip: !Platform.isWindows);
+
+    test('内嵌预览按 0.8x 阈值择优，真解码器失败时用弱预览兜底', () async {
+      final preview = _StubDecoder(
+        id: 'stub-preview',
+        priority: 0,
+        formats: const {ImageFormat.psd},
+        onDecode: (_, _) async => RawImageData.encoded(
+          encoded: Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xD9]),
+          width: 71,
+          height: 160,
+          naturalWidth: 1080,
+          naturalHeight: 2404,
+          decoderId: 'stub-preview',
+          previewOnly: true,
+        ),
+      );
+      var shouldFailFull = false;
+      final full = _StubDecoder(
+        id: 'stub-full',
+        priority: 30,
+        formats: const {ImageFormat.psd},
+        onDecode: (_, _) async {
+          if (shouldFailFull) {
+            throw DecoderException('stub-full', '模拟失败');
+          }
+          return RawImageData.pixels(
+            frames: [Uint8List(4 * 4 * 4)],
+            width: 4,
+            height: 4,
+            format: RawPixelFormat.rgba8888,
+            naturalWidth: 1080,
+            naturalHeight: 2404,
+            decoderId: 'stub-full',
+          );
+        },
+      );
+      final reg = DecoderRegistry(
+        useIsolates: false,
+        decoders: [full, preview],
+      );
+      await reg.initialize(probeInBackground: false);
+      addTearDown(reg.dispose);
+
+      // 初始仅声明支持，未经实测不得标为 verified
+      final initial = reg.report().firstWhere(
+        (s) => s.format == ImageFormat.psd,
+      );
+      expect(initial.support, FormatSupport.claimed);
+
+      // 小缩略图档：71 >= 64 * 0.8，命中快路径，不调慢解码器
+      final fast = await reg.decode(
+        'a.psd',
+        const SniffResult(ImageFormat.psd),
+        targetWidth: 64,
+      );
+      expect(fast.decoderId, 'stub-preview');
+      expect(full.calls, 0);
+
+      // 主视图档：71 < 1024 * 0.8，跳过弱预览并走真解码器
+      final sharp = await reg.decode(
+        'a.psd',
+        const SniffResult(ImageFormat.psd),
+        targetWidth: 1024,
+      );
+      expect(sharp.decoderId, 'stub-full');
+      expect(full.calls, 1);
+      final afterOk = reg.report().firstWhere(
+        (s) => s.format == ImageFormat.psd,
+      );
+      expect(afterOk.support, FormatSupport.verified);
+
+      // 真解码器失败：保留弱预览兜底，并把失败解码器记进该路径黑名单
+      shouldFailFull = true;
+      final fallback = await reg.decode(
+        'b.psd',
+        const SniffResult(ImageFormat.psd),
+        targetWidth: 1024,
+      );
+      expect(fallback.decoderId, 'stub-preview');
+      expect(full.calls, 2);
+
+      // 同一文件再次请求：黑名单阻止再次调用失败的 stub-full
+      await reg.decode(
+        'b.psd',
+        const SniffResult(ImageFormat.psd),
+        targetWidth: 1024,
+      );
+      expect(full.calls, 2);
+    });
+  });
+
+  group('WIC FFI 契约回归（防 IID 与 vtable 偏移事故）', () {
+    test('关键 GUID 常量准确且不与 IWICBitmapFrameDecode 混淆', () {
+      expect(clsidWICImagingFactory, 'CACAF262-9370-4615-A13B-9F5539DA4C0A');
+      expect(iidWICImagingFactory, 'EC5EC8A9-C395-4314-9C77-54D7A935FF70');
+      expect(
+        iidWICBitmapSourceTransform,
+        '3B16811B-6A43-4EC9-B713-3D5A0C13B940',
+      );
+      // 曾因写成 IWICBitmapFrameDecode IID 导致 QueryInterface 误成功并引发堆损坏
+      expect(
+        iidWICBitmapSourceTransform,
+        isNot('3B16811B-6A43-4EC9-A813-3D930C13B940'),
+      );
+      expect(iidWICBitmapDecoderInfo, 'D8CD007F-D08F-4191-9BFC-236EA7F0E4B5');
+      expect(
+        guidWICPixelFormat32bppPBGRA,
+        '6FDDC324-4E03-4BFE-B185-3D77768DC910',
+      );
+    });
+
+    test('allocGuid 与 guidEquals 正确解析 GUID 字节布局', () {
+      using((arena) {
+        final g1 = allocGuid(iidWICBitmapSourceTransform, arena);
+        final g2 = allocGuid('{$iidWICBitmapSourceTransform}', arena);
+        final other = allocGuid(iidWICImagingFactory, arena);
+        expect(g1.ref.data1, 0x3B16811B);
+        expect(g1.ref.data2, 0x6A43);
+        expect(g1.ref.data3, 0x4EC9);
+        expect(g1.ref.data4[0], 0xB7);
+        expect(g1.ref.data4[1], 0x13);
+        expect(g1.ref.data4[2], 0x3D);
+        expect(g1.ref.data4[3], 0x5A);
+        expect(guidEquals(g1, g2), isTrue);
+        expect(guidEquals(g1, other), isFalse);
+      });
+    });
+
+    test('COM vtable 索引契约（含 IWICBitmapSource 5 方法偏移）', () {
+      expect(wicVtableIUnknownQueryInterface, 0);
+      expect(wicVtableIUnknownRelease, 2);
+      expect(wicVtableIUnknownMethodCount, 3);
+      expect(wicVtableFactoryCreateDecoderFromFilename, 3);
+      expect(wicVtableFactoryCreateFormatConverter, 10);
+      expect(wicVtableFactoryCreateBitmapScaler, 11);
+      expect(wicVtableFactoryCreateComponentEnumerator, 23);
+      expect(wicVtableDecoderGetFrameCount, 12);
+      expect(wicVtableDecoderGetFrame, 13);
+      // 曾因漏掉 GetResolution 导致派生接口整体偏移 1 位
+      expect(wicVtableBitmapSourceMethodCount, 5);
+      expect(wicVtableBitmapSourceGetSize, 3);
+      expect(wicVtableBitmapSourceCopyPixels, 7);
+      expect(wicVtableBitmapSourceDerivedStart, 8);
+      expect(wicVtableFrameGetMetadataReader, 8);
+      expect(wicVtableScalerInitialize, 8);
+      expect(wicVtableConverterInitialize, 8);
+      expect(wicVtableTransformCopyPixels, 3);
+      expect(wicVtableTransformGetClosestSize, 4);
+      expect(wicVtableTransformGetClosestPixelFormat, 5);
+      expect(wicVtableMetadataGetByName, 5);
+      expect(wicVtableEnumUnknownNext, 3);
+      expect(wicVtableComponentInfoGetFriendlyName, 10);
+      expect(wicVtableCodecInfoGetFileExtensions, 17);
+    });
+  });
+
+  group('FfmpegDecoder 踩坑回归与 RawImageData 契约', () {
+    test('buildArgs 直出 rawvideo RGBA、禁用 hwaccel、缩放只缩不放无转义逗号', () {
+      final args = FfmpegDecoder.buildArgs('sample.psd', 1024);
+      expect(args, containsAllInOrder(['-pix_fmt', 'rgba']));
+      expect(args, containsAllInOrder(['-f', 'rawvideo', 'pipe:1']));
+      expect(args, isNot(contains('-hwaccel')));
+      expect(args, isNot(contains('png')));
+      final vfIndex = args.indexOf('-vf');
+      expect(vfIndex, greaterThanOrEqualTo(0));
+      final vf = args[vfIndex + 1];
+      expect(vf, "scale=w='min(iw,1024)':h=-1:flags=lanczos");
+      expect(vf, isNot(contains(r'\,')));
+
+      final noScale = FfmpegDecoder.buildArgs('sample.psd', 0);
+      expect(noScale, isNot(contains('-vf')));
+    });
+
+    test('parseDims 不把 rawvideo fourcc (0x41424752) 误判为尺寸', () {
+      const log = '''
+Input #0, psd_pipe, from 'a.psd':
+  Stream #0:0: Video: psd, gbrap, 1080x2404, 25 fps
+Output #0, rawvideo, to 'pipe:1':
+  Stream #0:0: Video: rawvideo (RGBA / 0x41424752), rgba, 512x1140, q=2-31
+''';
+      expect(FfmpegDecoder.parseDims(log), (1080, 2404, 512, 1140));
+    });
+
+    test('premultiplyRgba 对全不透明跳过，半透明与全透明正确预乘', () {
+      final opaque = Uint8List.fromList([200, 100, 50, 255, 10, 20, 30, 255]);
+      FfmpegDecoder.premultiplyRgba(opaque);
+      expect(opaque, [200, 100, 50, 255, 10, 20, 30, 255]);
+
+      final mixed = Uint8List.fromList([
+        200, 100, 50, 128, // 半透明
+        200, 100, 50, 0, // 全透明应清零
+        200, 100, 50, 255, // 不透明保持原样
+      ]);
+      FfmpegDecoder.premultiplyRgba(mixed);
+      expect(mixed.sublist(0, 4), [100, 50, 25, 128]);
+      expect(mixed.sublist(4, 8), [0, 0, 0, 0]);
+      expect(mixed.sublist(8, 12), [200, 100, 50, 255]);
+    });
+
+    test('RawImageData 构造断言拒绝空数据与非法尺寸', () {
+      expect(
+        () => RawImageData.encoded(
+          encoded: Uint8List(0),
+          naturalWidth: 10,
+          naturalHeight: 10,
+          decoderId: 'x',
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => RawImageData.pixels(
+          frames: const [],
+          width: 10,
+          height: 10,
+          format: RawPixelFormat.rgba8888,
+          naturalWidth: 10,
+          naturalHeight: 10,
+          decoderId: 'x',
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => RawImageData.pixels(
+          frames: [Uint8List(4)],
+          width: 0,
+          height: 1,
+          format: RawPixelFormat.rgba8888,
+          naturalWidth: 1,
+          naturalHeight: 1,
+          decoderId: 'x',
+        ),
+        throwsAssertionError,
+      );
+      expect(
+        () => RawImageData.pixels(
+          frames: [Uint8List(4)],
+          width: 1,
+          height: 1,
+          format: RawPixelFormat.rgba8888,
+          naturalWidth: 1,
+          naturalHeight: 1,
+          decoderId: 'x',
+          delays: const [Duration.zero, Duration.zero],
+        ),
+        throwsAssertionError,
+      );
+    });
   });
 }

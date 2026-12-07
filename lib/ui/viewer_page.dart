@@ -530,7 +530,13 @@ class _ViewerPageState extends State<ViewerPage>
                 return ComicView(state: s);
               case ViewMode.longStrip:
                 return LongStripView(state: s);
-              default:
+              case ViewMode.autoFit:
+              case ViewMode.focusLock:
+              case ViewMode.fitWidth:
+              case ViewMode.fitHeight:
+              case ViewMode.centerLock:
+              case ViewMode.doublePage:
+              case ViewMode.originalSize:
                 return ImageCanvas(state: s);
             }
           },

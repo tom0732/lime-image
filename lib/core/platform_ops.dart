@@ -368,13 +368,14 @@ Add-Type -AssemblyName Microsoft.VisualBasic
 class SingleInstance {
   SingleInstance._();
 
+  static const int kViewerPort = 47823;
   static ServerSocket? _server;
 
   /// 尝试成为主实例。成功返回 true；已有实例则把参数发过去并返回 false。
   static Future<bool> acquire(
     List<String> args, {
     required void Function(List<String>) onSecondInstance,
-    int port = 47823,
+    int port = kViewerPort,
   }) async {
     try {
       _server = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
