@@ -1,73 +1,41 @@
-# AGENTS.md — Lime Image 项目开发与协作规范
+# AGENTS.md — Lime Image 协作与云端验证规范
 
-本文档定义 AI Agent 在 `lime-image` 仓库中开发、提交与验证代码时必须遵守的规则。
+## 1. 禁止本地构建与静态检查
+- 本机**未安装** Flutter / Dart SDK、CMake、MSVC 工具链。
+- **严禁**在本地运行任何 `flutter *`、`dart *`、`cmake`、`ninja`、`msbuild` 命令。
+- 所有格式化（`dart format --output=none --set-exit-if-changed lib test tool`）、`flutter analyze`、`flutter test` 与 Windows release 构建一律交由 GitHub Actions 完成。
+- 修改 Dart 代码（`lib/`、`test/`、`tool/`）时须手动遵守 Dart 3.13 tall-style 80 列缩进与 `analysis_options.yaml` 规则。
 
-## 一、核心开发规范（必须严格遵守）
+## 2. 提交、推送与确认边界
+- 每次改动完成后自动执行：
+  1. `git status` 与 `git diff --stat` 复核改动范围，避免带入临时文件或无关修改；
+  2. `git add <相关文件>`（确认无多余未跟踪文件后可 `git add -A`）；
+  3. `git commit -m "<简洁中文说明>"`；
+  4. `git push` 推送到当前远程分支（通常为 `origin main`）。
+- **必须先向用户确认**：破坏性 Git 操作（`git push --force`、`git reset --hard`、`git clean`）以及推送 `v*` 发版标签（会触发 `release.yml` 创建 Draft Release）。
 
-### 1. 禁止在本地执行编译与构建命令
-- **本机未安装编译环境**（无 Flutter / Dart SDK、CMake、MSVC 等构建工具链）。
-- **严禁在本地运行任何构建、测试、格式化或静态检查命令**，包括但不限于：
-  - `flutter build` / `flutter run` / `flutter test` / `flutter analyze` / `flutter pub get`
-  - `dart format` / `dart analyze` / `dart test` / `dart run`
-  - `cmake` / `ninja` / `msbuild`
-- 所有格式检查、静态分析、单元测试及三平台编译验证，一律交由 **GitHub Actions 云端流水线**完成。
-- 修改 Dart 代码（`lib/`、`test/`、`tool/`）时，请手动注意代码风格与缩进（2 空格、遵循 `flutter_lints` 与 `dart format` 习惯），避免触发 `ci.yml` 中严格的 `dart format --output=none --set-exit-if-changed lib test tool` 门禁失败。
+## 3. 推送后必须用 `gh` 跟踪云端流水线
+- 每次 `git push` 后用 `gh` 跟踪至完成（带 `-R tom0732/lime-image` 以免存在多远程时指错）：
+  ```powershell
+  gh run list -R tom0732/lime-image --limit 5
+  gh run watch <run-id> -R tom0732/lime-image --interval 10 --exit-status
+  gh run view <run-id> -R tom0732/lime-image --log-failed
+  ```
+- 若云端任一步骤失败，拉取 `--log-failed` 修复并重复「提交 → 推送 → 跟踪」闭环，直至全绿；同一根因连续受阻 2~3 次时停止试错并向用户汇报。
 
-### 2. 每次修改代码后，自动执行 `git add`、`git commit` 和 `git push`
-- 每次完成代码修改后，由 Agent 直接负责提交并推送到远程仓库，以触发云端编译与验证：
-  1. 执行 `git status` 和 `git diff --stat` 确认改动范围，避免提交临时文件或无关改动；
-  2. 执行 `git add <相关文件>`（或确认无多余未跟踪文件后 `git add -A`）；
-  3. 执行 `git commit -m "<简洁清晰的中文提交说明>"`（保持与仓库历史一致的中文提交风格）；
-  4. 执行 `git push` 推送到当前远程分支（通常为 `origin main`）。
-- **边界提醒**：上述免确认推送仅适用于常规代码修改后的普通 `git push`。若涉及破坏性 Git 操作（如 `git push --force`、`git reset --hard`）或推送 `v*` 发版标签（会触发 `release.yml` 创建 Draft Release），仍需先向用户确认。
+## 4. 工具链硬约束
+- **Flutter 版本锁死 `'3.47.2'`**：`.github/workflows/ci.yml` 与 `release.yml` 保持同步；Flutter 3.48 起 `material.dart` 新增废弃标记会令 `flutter analyze` 失败，非明确需求勿升级。
+- **离线多语言重建**：增改 `lt(...)` 文案须同步 `tool/translations.tsv`（可选第 5 列手写繁中，留空由 OpenCC 自动转换），并用本机 `uv` 重新生成 `lib/l10n/translations.dart`：
+  ```powershell
+  uv run --no-project --with opencc-python-reimplemented tool/build_translations.py
+  ```
 
-### 3. 推送后使用 `gh` 命令跟踪 GitHub Actions 云端编译状态
-- 每次 `git push` 之后，必须使用 GitHub CLI（`gh`）跟踪对应的 GitHub Actions 运行状态，直到云端流水线执行完毕并确认结果（若仓库存在 `upstream` 远程，命令需带 `-R tom0732/lime-image`）：
-  - 查看最新触发的工作流运行记录：
-    ```powershell
-    gh run list -R tom0732/lime-image --limit 5
-    ```
-  - 实时等待并跟踪指定 run 的执行结果：
-    ```powershell
-    gh run watch <run-id> -R tom0732/lime-image --exit-status
-    ```
-  - 查看运行概况或拉取失败步骤日志：
-    ```powershell
-    gh run view <run-id> -R tom0732/lime-image
-    gh run view <run-id> -R tom0732/lime-image --log-failed
-    ```
-- 若云端检查（格式化、静态分析、单元测试或 Windows/Linux/macOS 任一平台构建）失败：
-  - 使用 `gh run view <run-id> --log-failed` 查看具体报错；
-  - 定位并修复代码后，重复执行「提交 → 推送 → `gh` 跟踪」流程，直至云端编译与检查通过（若同一根因连续排查受阻，及时向用户汇报日志与备选方案）。
-
----
-
-## 二、项目技术栈与目录速览
-
-- **应用定位**：极简高性能跨平台桌面图片查看器与批量转换工具（Windows / macOS / Linux），应用名 `lime-image`（Dart 包名 `limeimage`）。
-- **核心框架**：Flutter Desktop（CI / Release 锁定 Flutter `3.47.2` stable，Dart SDK `^3.13.2`）。
-- **主要依赖**：`window_manager`、`screen_retriever`、`desktop_drop`、`file_selector`、`path_provider`、`watcher`、`exif`、`xml`、`archive`、`ffi`、`flutter_svg`、`flutter_lints`。
-- **原生与底层能力**：
-  - **Windows WIC FFI**：`lib/services/decoders/wic_ffi.dart` 手写 COM FFI 绑定，解码 TIFF / HEIC / AVIF / JXL / DDS 及多种相机 RAW；
-  - **Windows 资源管理器缩略图插件**：`windows/thumb/`（C++17 + CMake，静态链接 CRT，集成 `stb_image` / `tinyexr`），随 Windows 构建一并编出 `lime_thumb.dll`；
-  - **可选 `ffmpeg` 兜底**：`lib/services/decoders/ffmpeg_decoder.dart`、`lib/batch/engine/ffmpeg_codec.dart`；
-  - **离线多语言**：`lib/l10n/`（由 `tool/build_translations.py` 基于 `tool/translations.tsv` 生成）。
-- **关键目录**：
-  - `lib/`：主程序代码（`core/`、`models/`、`services/`、`state/`、`ui/`、`batch/`、`l10n/`）
-  - `windows/`、`linux/`、`macos/`、`web/`：各平台壳工程与原生代码（含 `windows/thumb/`）
-  - `packaging/`：Windows 文件关联/右键菜单脚本（`setup.bat`、`assoc/`）与 Linux `.desktop` 文件
-  - `test/`：单元与组件测试
-  - `tool/`：翻译构建脚本与解码探测工具
-  - `docs/`：架构、解码、批量转换与发布文档（改核心逻辑前建议先读 `docs/architecture.md`、`docs/decoding.md`、`docs/release.md`）
-
----
-
-## 三、CI/CD 与打包关键约束
-
-1. **Flutter 版本锁定**：`.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 均锁定 `FLUTTER_VERSION: '3.47.2'`（3.48 起 `material.dart` 废弃标记会导致 `flutter analyze` 失败），非明确需求勿随意修改。
-2. **`ci.yml` 质量门禁**：
-   - `push` 到 `main`/`master`、PR 或手动触发；
-   - `windows` 任务（`windows-latest`）：`flutter pub get` → `dart format --output=none --set-exit-if-changed lib test tool` → `flutter analyze` → `flutter build windows --release` → `flutter test`（传入 `LIME_NATIVE_DLL` 实测原生 FFI）。
-3. **`release.yml` 打包发布**：
-   - 推送 `main` 分支、`v*` 标签或手动 `workflow_dispatch` 触发，自动编译 Windows 绿色便携版并直接上传发布目录至 Artifacts（下载即为单层 `.zip`，解压一次即可用）；仅 `v*` 标签触发时额外打包 `.zip` 创建 **Draft Release**；
-   - **Windows 布局不可破坏**：`setup.bat` 必须保持纯 ASCII 且与 `lime-image.exe`、`lime_thumb.dll`、`lime_native.dll` 同级，`assoc/` 在其旁；修改 `packaging/windows/` 路径时必须同步更新 `release.yml`。
+## 5. 机器守卫与按需文档
+- **架构与契约不变量已可执行化**（修改对应模块时直接以代码与测试为准）：
+  - 枚举穷举与静态规则：`analysis_options.yaml`
+  - 纯 Dart 边界、端口隔离、CI/打包约束、C++↔PS1↔Dart 跨语言同步：`test/architecture_invariants_test.dart`
+  - `Settings` / `ConvertPreset` 序列化同步：`test/settings_serialization_test.dart`
+  - 解码 / 渲染 / 翻译全量回归：`test/decoders_test.dart`、`test/render_perf_test.dart`、`test/localization_test.dart`
+- **按需查阅**（仅在涉及架构取舍、解码/性能调优或 Windows 原生排障时读取）：
+  - `docs/design-decisions.md` — 负向架构决策（为什么不做 X）与实测性能权衡
+  - `docs/external-diagnostics.md` — Windows SDK `wincodec.h` 提取脚本、COM/Store/Explorer 外部怪癖与未完成阻塞点
