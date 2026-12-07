@@ -614,13 +614,13 @@ void main() {
     'syncViewportBeforeBuild compensates window origin in the same build frame',
     (tester) async {
       const wmChannel = MethodChannel('window_manager');
-      final pendingBounds = <Completer<void>>[];
+      final pendingBounds = <Completer<Object?>>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(wmChannel, (call) async {
             if (call.method == 'setBounds' ||
                 call.method == 'setSize' ||
                 call.method == 'setPosition') {
-              final c = Completer<void>();
+              final c = Completer<Object?>();
               pendingBounds.add(c);
               return c.future;
             }
