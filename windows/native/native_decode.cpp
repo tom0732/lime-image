@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <propidl.h>
 #include <wincodec.h>
 
 #include <algorithm>
@@ -756,6 +757,43 @@ bool DecodePnm(const std::vector<uint8_t>& buf, DecodedPbgra& out) {
 // ---------------------------------------------------------------------------
 // 降采样：优先 WIC Fant，失败时回退内置 C++ 双线性缩放
 // ---------------------------------------------------------------------------
+bool ScalePbgraWithFactory(
+    IWICImagingFactory* factory,
+    const uint8_t* src,
+    int32_t src_w,
+    int32_t src_h,
+    int32_t dst_w,
+    int32_t dst_h,
+    uint8_t* dst) {
+  if (!factory) {
+    return false;
+  }
+  ComPtr<IWICBitmap> bmp;
+  const UINT src_stride = static_cast<UINT>(src_w) * 4u;
+  if (FAILED(factory->CreateBitmapFromMemory(
+          static_cast<UINT>(src_w),
+          static_cast<UINT>(src_h),
+          GUID_WICPixelFormat32bppPBGRA,
+          src_stride,
+          src_stride * static_cast<UINT>(src_h),
+          const_cast<BYTE*>(src),
+          bmp.Put()))) {
+    return false;
+  }
+  ComPtr<IWICBitmapScaler> scaler;
+  if (FAILED(factory->CreateBitmapScaler(scaler.Put())) ||
+      FAILED(scaler->Initialize(
+          bmp.Get(),
+          static_cast<UINT>(dst_w),
+          static_cast<UINT>(dst_h),
+          WICBitmapInterpolationModeFant))) {
+    return false;
+  }
+  const UINT dst_stride = static_cast<UINT>(dst_w) * 4u;
+  return SUCCEEDED(scaler->CopyPixels(
+      nullptr, dst_stride, dst_stride * static_cast<UINT>(dst_h), dst));
+}
+
 bool ScalePbgraWic(
     const uint8_t* src,
     int32_t src_w,
@@ -777,31 +815,8 @@ bool ScalePbgraWic(
             nullptr,
             CLSCTX_INPROC_SERVER,
             IID_PPV_ARGS(factory.Put())))) {
-      ComPtr<IWICBitmap> bmp;
-      const UINT src_stride = static_cast<UINT>(src_w) * 4u;
-      if (SUCCEEDED(factory->CreateBitmapFromMemory(
-              static_cast<UINT>(src_w),
-              static_cast<UINT>(src_h),
-              GUID_WICPixelFormat32bppPBGRA,
-              src_stride,
-              src_stride * static_cast<UINT>(src_h),
-              const_cast<BYTE*>(src),
-              bmp.Put()))) {
-        ComPtr<IWICBitmapScaler> scaler;
-        if (SUCCEEDED(factory->CreateBitmapScaler(scaler.Put())) &&
-            SUCCEEDED(scaler->Initialize(
-                bmp.Get(),
-                static_cast<UINT>(dst_w),
-                static_cast<UINT>(dst_h),
-                WICBitmapInterpolationModeFant))) {
-          const UINT dst_stride = static_cast<UINT>(dst_w) * 4u;
-          ok = SUCCEEDED(scaler->CopyPixels(
-              nullptr,
-              dst_stride,
-              dst_stride * static_cast<UINT>(dst_h),
-              dst));
-        }
-      }
+      ok = ScalePbgraWithFactory(
+          factory.Get(), src, src_w, src_h, dst_w, dst_h, dst);
     }
   }
 
@@ -809,6 +824,130 @@ bool ScalePbgraWic(
     ::CoUninitialize();
   }
   return ok;
+}
+
+bool ReadWicMetaUint(
+    IWICMetadataQueryReader* reader, const wchar_t* name, uint32_t& out) {
+  if (!reader || !name) {
+    return false;
+  }
+  PROPVARIANT pv;
+  ::PropVariantInit(&pv);
+  const HRESULT hr = reader->GetMetadataByName(name, &pv);
+  if (FAILED(hr)) {
+    ::PropVariantClear(&pv);
+    return false;
+  }
+  bool ok = true;
+  switch (pv.vt) {
+    case VT_UI1:
+      out = static_cast<uint32_t>(pv.bVal);
+      break;
+    case VT_UI2:
+      out = static_cast<uint32_t>(pv.uiVal);
+      break;
+    case VT_UI4:
+      out = static_cast<uint32_t>(pv.ulVal);
+      break;
+    case VT_I2:
+      if (pv.iVal >= 0) {
+        out = static_cast<uint32_t>(pv.iVal);
+      } else {
+        ok = false;
+      }
+      break;
+    case VT_I4:
+      if (pv.lVal >= 0) {
+        out = static_cast<uint32_t>(pv.lVal);
+      } else {
+        ok = false;
+      }
+      break;
+    default:
+      ok = false;
+      break;
+  }
+  ::PropVariantClear(&pv);
+  return ok;
+}
+
+void ClearCanvasRect(
+    std::vector<uint8_t>& canvas,
+    int32_t canvas_w,
+    int32_t canvas_h,
+    int32_t left,
+    int32_t top,
+    int32_t width,
+    int32_t height) {
+  const int64_t x0 = std::clamp<int64_t>(left, 0, canvas_w);
+  const int64_t y0 = std::clamp<int64_t>(top, 0, canvas_h);
+  const int64_t x1 = std::clamp<int64_t>(static_cast<int64_t>(left) + width, 0, canvas_w);
+  const int64_t y1 = std::clamp<int64_t>(static_cast<int64_t>(top) + height, 0, canvas_h);
+  if (x1 <= x0 || y1 <= y0) {
+    return;
+  }
+  const size_t clear_bytes = static_cast<size_t>(x1 - x0) * 4u;
+  for (int64_t y = y0; y < y1; ++y) {
+    const size_t off =
+        (static_cast<size_t>(y) * static_cast<size_t>(canvas_w) +
+         static_cast<size_t>(x0)) *
+        4u;
+    std::memset(canvas.data() + off, 0, clear_bytes);
+  }
+}
+
+void CompositePbgraOver(
+    std::vector<uint8_t>& canvas,
+    int32_t canvas_w,
+    int32_t canvas_h,
+    const uint8_t* src,
+    int32_t src_w,
+    int32_t src_h,
+    int32_t left,
+    int32_t top) {
+  const int64_t dst_x0 = std::clamp<int64_t>(left, 0, canvas_w);
+  const int64_t dst_y0 = std::clamp<int64_t>(top, 0, canvas_h);
+  const int64_t dst_x1 =
+      std::clamp<int64_t>(static_cast<int64_t>(left) + src_w, 0, canvas_w);
+  const int64_t dst_y1 =
+      std::clamp<int64_t>(static_cast<int64_t>(top) + src_h, 0, canvas_h);
+  if (dst_x1 <= dst_x0 || dst_y1 <= dst_y0) {
+    return;
+  }
+
+  for (int64_t dy = dst_y0; dy < dst_y1; ++dy) {
+    const int64_t sy = dy - top;
+    const uint8_t* srow =
+        src + (static_cast<size_t>(sy) * static_cast<size_t>(src_w)) * 4u;
+    uint8_t* drow =
+        canvas.data() +
+        (static_cast<size_t>(dy) * static_cast<size_t>(canvas_w)) * 4u;
+    for (int64_t dx = dst_x0; dx < dst_x1; ++dx) {
+      const int64_t sx = dx - left;
+      const uint8_t* sp = srow + static_cast<size_t>(sx) * 4u;
+      const uint8_t sa = sp[3];
+      if (sa == 0) {
+        continue;
+      }
+      uint8_t* dp = drow + static_cast<size_t>(dx) * 4u;
+      if (sa == 255) {
+        dp[0] = sp[0];
+        dp[1] = sp[1];
+        dp[2] = sp[2];
+        dp[3] = 255;
+      } else {
+        const uint32_t inv_a = 255u - static_cast<uint32_t>(sa);
+        dp[0] = static_cast<uint8_t>(std::min<uint32_t>(
+            255u, sp[0] + (static_cast<uint32_t>(dp[0]) * inv_a + 127u) / 255u));
+        dp[1] = static_cast<uint8_t>(std::min<uint32_t>(
+            255u, sp[1] + (static_cast<uint32_t>(dp[1]) * inv_a + 127u) / 255u));
+        dp[2] = static_cast<uint8_t>(std::min<uint32_t>(
+            255u, sp[2] + (static_cast<uint32_t>(dp[2]) * inv_a + 127u) / 255u));
+        dp[3] = static_cast<uint8_t>(std::min<uint32_t>(
+            255u, sa + (static_cast<uint32_t>(dp[3]) * inv_a + 127u) / 255u));
+      }
+    }
+  }
 }
 
 void ScalePbgraFallback(
@@ -976,4 +1115,321 @@ extern "C" int32_t lime_decode_image_file(
   *out_nat_w = nat_w;
   *out_nat_h = nat_h;
   return 1;
+}
+
+extern "C" int32_t lime_decode_gif_file(
+    const wchar_t* path,
+    int32_t target_width,
+    int32_t max_frames,
+    uint8_t** out_buf,
+    uint32_t* out_len,
+    int32_t* out_w,
+    int32_t* out_h,
+    int32_t* out_nat_w,
+    int32_t* out_nat_h,
+    int32_t* out_frame_count) {
+  if (!path || path[0] == L'\0' || !out_buf || !out_len || !out_w || !out_h ||
+      !out_nat_w || !out_nat_h || !out_frame_count) {
+    return -1;
+  }
+  *out_buf = nullptr;
+  *out_len = 0;
+  *out_w = 0;
+  *out_h = 0;
+  *out_nat_w = 0;
+  *out_nat_h = 0;
+  *out_frame_count = 0;
+
+  const HRESULT hr_init = ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+  const bool need_uninit = SUCCEEDED(hr_init);
+  if (FAILED(hr_init) && hr_init != RPC_E_CHANGED_MODE) {
+    return 0;
+  }
+
+  int32_t ret = 0;
+  {
+    ComPtr<IWICImagingFactory> factory;
+    HRESULT hr = ::CoCreateInstance(
+        CLSID_WICImagingFactory,
+        nullptr,
+        CLSCTX_INPROC_SERVER,
+        IID_PPV_ARGS(factory.Put()));
+    if (SUCCEEDED(hr) && factory) {
+      ComPtr<IWICBitmapDecoder> decoder;
+      hr = factory->CreateDecoderFromFilename(
+          path,
+          nullptr,
+          GENERIC_READ,
+          WICDecodeMetadataCacheOnDemand,
+          decoder.Put());
+      if (SUCCEEDED(hr) && decoder) {
+        UINT raw_frame_count = 0;
+        hr = decoder->GetFrameCount(&raw_frame_count);
+        if (SUCCEEDED(hr) && raw_frame_count > 0) {
+          const uint32_t limit = static_cast<uint32_t>(
+              std::clamp<int32_t>(max_frames, 1, 2000));
+          const uint32_t want_frames =
+              std::min<uint32_t>(static_cast<uint32_t>(raw_frame_count), limit);
+
+          // 优先读逻辑屏幕宽高，缺省时再回退到首个可读帧尺寸
+          uint32_t log_w = 0;
+          uint32_t log_h = 0;
+          ComPtr<IWICMetadataQueryReader> container_meta;
+          if (SUCCEEDED(decoder->GetMetadataQueryReader(container_meta.Put())) &&
+              container_meta) {
+            ReadWicMetaUint(container_meta.Get(), L"/logscrdesc/Width", log_w);
+            ReadWicMetaUint(container_meta.Get(), L"/logscrdesc/Height", log_h);
+          }
+          if (log_w == 0 || log_h == 0) {
+            for (uint32_t fi = 0; fi < want_frames; ++fi) {
+              ComPtr<IWICBitmapFrameDecode> probe;
+              if (SUCCEEDED(decoder->GetFrame(fi, probe.Put())) && probe) {
+                UINT fw = 0;
+                UINT fh = 0;
+                if (SUCCEEDED(probe->GetSize(&fw, &fh)) && fw > 0 && fh > 0) {
+                  log_w = fw;
+                  log_h = fh;
+                  break;
+                }
+              }
+            }
+          }
+
+          if (ValidDims(log_w, log_h)) {
+            const int32_t canvas_w = static_cast<int32_t>(log_w);
+            const int32_t canvas_h = static_cast<int32_t>(log_h);
+            int32_t dst_w = canvas_w;
+            int32_t dst_h = canvas_h;
+            if (target_width > 0 && canvas_w > target_width) {
+              dst_w = target_width;
+              const int64_t scaled_h =
+                  (static_cast<int64_t>(canvas_h) * dst_w + canvas_w / 2) /
+                  canvas_w;
+              dst_h = static_cast<int32_t>(std::max<int64_t>(1, scaled_h));
+            }
+
+            if (ValidDims(dst_w, dst_h)) {
+              const size_t canvas_bytes =
+                  static_cast<size_t>(canvas_w) * static_cast<size_t>(canvas_h) * 4u;
+              const size_t frame_bytes =
+                  static_cast<size_t>(dst_w) * static_cast<size_t>(dst_h) * 4u;
+              constexpr uint64_t kMaxGifBudgetBytes = 256ull * 1024ull * 1024ull;
+
+              std::vector<uint8_t> canvas(canvas_bytes, 0);
+              std::vector<uint8_t> prev_canvas;
+              std::vector<uint8_t> frame_buf;
+              std::vector<uint8_t> scaled_buf;
+              if (dst_w != canvas_w || dst_h != canvas_h) {
+                scaled_buf.resize(frame_bytes);
+              }
+              std::vector<int32_t> delays;
+              std::vector<uint8_t> all_frames;
+              delays.reserve(want_frames);
+
+              bool has_prev_frame = false;
+              uint32_t prev_disposal = 0;
+              int32_t prev_left = 0;
+              int32_t prev_top = 0;
+              int32_t prev_w = 0;
+              int32_t prev_h = 0;
+              int consecutive_errors = 0;
+
+              for (uint32_t fi = 0; fi < want_frames; ++fi) {
+                if (!delays.empty() &&
+                    static_cast<uint64_t>(all_frames.size()) + frame_bytes >
+                        kMaxGifBudgetBytes) {
+                  break;
+                }
+
+                ComPtr<IWICBitmapFrameDecode> frame;
+                if (FAILED(decoder->GetFrame(fi, frame.Put())) || !frame) {
+                  if (++consecutive_errors >= 8) {
+                    break;
+                  }
+                  continue;
+                }
+
+                UINT fw = 0;
+                UINT fh = 0;
+                if (FAILED(frame->GetSize(&fw, &fh)) || !ValidDims(fw, fh)) {
+                  if (++consecutive_errors >= 8) {
+                    break;
+                  }
+                  continue;
+                }
+
+                uint32_t left_u = 0;
+                uint32_t top_u = 0;
+                uint32_t disposal = 0;
+                uint32_t delay_cs = 10;
+                bool has_delay = false;
+                ComPtr<IWICMetadataQueryReader> fmeta;
+                if (SUCCEEDED(frame->GetMetadataQueryReader(fmeta.Put())) && fmeta) {
+                  ReadWicMetaUint(fmeta.Get(), L"/imgdesc/Left", left_u);
+                  ReadWicMetaUint(fmeta.Get(), L"/imgdesc/Top", top_u);
+                  ReadWicMetaUint(fmeta.Get(), L"/grctlext/Disposal", disposal);
+                  has_delay = ReadWicMetaUint(
+                      fmeta.Get(), L"/grctlext/Delay", delay_cs);
+                }
+
+                ComPtr<IWICFormatConverter> converter;
+                if (FAILED(factory->CreateFormatConverter(converter.Put())) ||
+                    !converter) {
+                  if (++consecutive_errors >= 8) {
+                    break;
+                  }
+                  continue;
+                }
+                if (FAILED(converter->Initialize(
+                        frame.Get(),
+                        GUID_WICPixelFormat32bppPBGRA,
+                        WICBitmapDitherTypeNone,
+                        nullptr,
+                        0.0,
+                        WICBitmapPaletteTypeCustom))) {
+                  if (++consecutive_errors >= 8) {
+                    break;
+                  }
+                  continue;
+                }
+
+                const uint64_t fstride64 = static_cast<uint64_t>(fw) * 4u;
+                const uint64_t fsize64 = fstride64 * static_cast<uint64_t>(fh);
+                if (fsize64 == 0 ||
+                    fsize64 > static_cast<uint64_t>(std::numeric_limits<UINT>::max())) {
+                  if (++consecutive_errors >= 8) {
+                    break;
+                  }
+                  continue;
+                }
+                frame_buf.resize(static_cast<size_t>(fsize64));
+                if (FAILED(converter->CopyPixels(
+                        nullptr,
+                        static_cast<UINT>(fstride64),
+                        static_cast<UINT>(fsize64),
+                        frame_buf.data()))) {
+                  if (++consecutive_errors >= 8) {
+                    break;
+                  }
+                  continue;
+                }
+
+                // 当前帧像素解码成功后再更新画布，避免坏帧污染已有画面
+                consecutive_errors = 0;
+                if (has_prev_frame) {
+                  if (prev_disposal == 2u) {
+                    ClearCanvasRect(
+                        canvas,
+                        canvas_w,
+                        canvas_h,
+                        prev_left,
+                        prev_top,
+                        prev_w,
+                        prev_h);
+                  } else if (prev_disposal == 3u &&
+                             prev_canvas.size() == canvas.size()) {
+                    canvas = prev_canvas;
+                  }
+                }
+
+                if (disposal == 3u) {
+                  prev_canvas = canvas;
+                }
+
+                const int32_t left = static_cast<int32_t>(
+                    std::min<uint32_t>(left_u, static_cast<uint32_t>(canvas_w)));
+                const int32_t top = static_cast<int32_t>(
+                    std::min<uint32_t>(top_u, static_cast<uint32_t>(canvas_h)));
+                CompositePbgraOver(
+                    canvas,
+                    canvas_w,
+                    canvas_h,
+                    frame_buf.data(),
+                    static_cast<int32_t>(fw),
+                    static_cast<int32_t>(fh),
+                    left,
+                    top);
+
+                has_prev_frame = true;
+                prev_disposal = disposal;
+                prev_left = left;
+                prev_top = top;
+                prev_w = static_cast<int32_t>(fw);
+                prev_h = static_cast<int32_t>(fh);
+
+                const uint8_t* emit = canvas.data();
+                if (!scaled_buf.empty()) {
+                  if (!ScalePbgraWithFactory(
+                          factory.Get(),
+                          canvas.data(),
+                          canvas_w,
+                          canvas_h,
+                          dst_w,
+                          dst_h,
+                          scaled_buf.data())) {
+                    ScalePbgraFallback(
+                        canvas.data(),
+                        canvas_w,
+                        canvas_h,
+                        dst_w,
+                        dst_h,
+                        scaled_buf.data());
+                  }
+                  emit = scaled_buf.data();
+                }
+
+                const size_t prev_sz = all_frames.size();
+                all_frames.resize(prev_sz + frame_bytes);
+                std::memcpy(all_frames.data() + prev_sz, emit, frame_bytes);
+
+                int32_t delay_ms = 0;
+                if (want_frames > 1) {
+                  const uint32_t raw_ms = has_delay ? delay_cs * 10u : 100u;
+                  delay_ms = (raw_ms <= 10u)
+                                 ? 100
+                                 : static_cast<int32_t>(
+                                       std::min<uint32_t>(raw_ms, 60000u));
+                }
+                delays.push_back(delay_ms);
+              }
+
+              if (!delays.empty()) {
+                const uint64_t header_bytes =
+                    static_cast<uint64_t>(delays.size()) * sizeof(int32_t);
+                const uint64_t total_bytes =
+                    header_bytes + static_cast<uint64_t>(all_frames.size());
+                if (total_bytes > 0 &&
+                    total_bytes <=
+                        static_cast<uint64_t>(std::numeric_limits<uint32_t>::max())) {
+                  auto* packed =
+                      static_cast<uint8_t*>(std::malloc(static_cast<size_t>(total_bytes)));
+                  if (packed) {
+                    std::memcpy(
+                        packed, delays.data(), static_cast<size_t>(header_bytes));
+                    std::memcpy(
+                        packed + static_cast<size_t>(header_bytes),
+                        all_frames.data(),
+                        all_frames.size());
+                    *out_buf = packed;
+                    *out_len = static_cast<uint32_t>(total_bytes);
+                    *out_w = dst_w;
+                    *out_h = dst_h;
+                    *out_nat_w = canvas_w;
+                    *out_nat_h = canvas_h;
+                    *out_frame_count = static_cast<int32_t>(delays.size());
+                    ret = 1;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (need_uninit) {
+    ::CoUninitialize();
+  }
+  return ret;
 }

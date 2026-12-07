@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <oleidl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -10,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <vector>
 
 namespace {
@@ -389,6 +391,181 @@ int32_t lime_copy_file_image_to_clipboard(const wchar_t* path) {
              bgra.data(), static_cast<int32_t>(w), static_cast<int32_t>(h))
              ? 1
              : 0;
+}
+
+int32_t lime_copy_file_drop_to_clipboard(const wchar_t* path) {
+  if (!path || path[0] == L'\0') {
+    return 0;
+  }
+
+  const DWORD attr = ::GetFileAttributesW(path);
+  if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    return 0;
+  }
+
+  // 统一规范为 Windows 反斜杠绝对路径，避免正斜杠或相对路径被微信/Shell 拒收
+  const DWORD needed = ::GetFullPathNameW(path, 0, nullptr, nullptr);
+  if (needed == 0) {
+    return 0;
+  }
+  std::wstring full_path(static_cast<size_t>(needed), L'\0');
+  const DWORD written = ::GetFullPathNameW(path, needed, full_path.data(), nullptr);
+  if (written == 0 || written >= needed) {
+    return 0;
+  }
+  full_path.resize(static_cast<size_t>(written));
+
+  const size_t path_bytes = (full_path.size() + 2u) * sizeof(wchar_t);
+  const size_t total_bytes = sizeof(DROPFILES) + path_bytes;
+  HGLOBAL hdrop = ::GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes);
+  if (!hdrop) {
+    return 0;
+  }
+
+  auto* drop_ptr = static_cast<uint8_t*>(::GlobalLock(hdrop));
+  if (!drop_ptr) {
+    ::GlobalFree(hdrop);
+    return 0;
+  }
+  auto* df = reinterpret_cast<DROPFILES*>(drop_ptr);
+  df->pFiles = sizeof(DROPFILES);
+  df->pt.x = 0;
+  df->pt.y = 0;
+  df->fNC = FALSE;
+  df->fWide = TRUE;
+  std::memcpy(
+      drop_ptr + sizeof(DROPFILES),
+      full_path.c_str(),
+      full_path.size() * sizeof(wchar_t));
+  // GMEM_ZEROINIT 已保证末尾双 NUL 终止
+  ::GlobalUnlock(hdrop);
+
+  HGLOBAL heffect = ::GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+  if (heffect) {
+    auto* effect_ptr = static_cast<DWORD*>(::GlobalLock(heffect));
+    if (effect_ptr) {
+      *effect_ptr = DROPEFFECT_COPY;
+      ::GlobalUnlock(heffect);
+    } else {
+      ::GlobalFree(heffect);
+      heffect = nullptr;
+    }
+  }
+
+  bool opened = false;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    if (::OpenClipboard(nullptr)) {
+      opened = true;
+      break;
+    }
+    ::Sleep(10);
+  }
+  if (!opened) {
+    ::GlobalFree(hdrop);
+    if (heffect) {
+      ::GlobalFree(heffect);
+    }
+    return 0;
+  }
+
+  ::EmptyClipboard();
+  const bool ok_drop = (::SetClipboardData(CF_HDROP, hdrop) != nullptr);
+  if (!ok_drop) {
+    ::GlobalFree(hdrop);
+  }
+  if (heffect) {
+    const UINT cf_effect =
+        ::RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+    if (!ok_drop || cf_effect == 0 ||
+        ::SetClipboardData(cf_effect, heffect) == nullptr) {
+      ::GlobalFree(heffect);
+    }
+  }
+  ::CloseClipboard();
+  return ok_drop ? 1 : 0;
+}
+
+int32_t lime_get_clipboard_file_path(uint8_t** out_utf8, uint32_t* out_len) {
+  if (!out_utf8 || !out_len) {
+    return 0;
+  }
+  *out_utf8 = nullptr;
+  *out_len = 0;
+
+  if (!::IsClipboardFormatAvailable(CF_HDROP)) {
+    return 0;
+  }
+
+  bool opened = false;
+  for (int attempt = 0; attempt < 5; ++attempt) {
+    if (::OpenClipboard(nullptr)) {
+      opened = true;
+      break;
+    }
+    ::Sleep(10);
+  }
+  if (!opened) {
+    return 0;
+  }
+
+  std::wstring first_path;
+  HANDLE data = ::GetClipboardData(CF_HDROP);
+  if (data) {
+    auto hdrop = static_cast<HDROP>(data);
+    const UINT count = ::DragQueryFileW(hdrop, 0xFFFFFFFFu, nullptr, 0);
+    if (count > 0) {
+      const UINT chars = ::DragQueryFileW(hdrop, 0, nullptr, 0);
+      if (chars > 0) {
+        first_path.resize(static_cast<size_t>(chars) + 1u, L'\0');
+        const UINT copied = ::DragQueryFileW(hdrop, 0, first_path.data(), chars + 1u);
+        if (copied > 0) {
+          first_path.resize(static_cast<size_t>(copied));
+        } else {
+          first_path.clear();
+        }
+      }
+    }
+  }
+  ::CloseClipboard();
+
+  if (first_path.empty()) {
+    return 0;
+  }
+
+  const int utf8_len = ::WideCharToMultiByte(
+      CP_UTF8,
+      0,
+      first_path.c_str(),
+      static_cast<int>(first_path.size()),
+      nullptr,
+      0,
+      nullptr,
+      nullptr);
+  if (utf8_len <= 0) {
+    return 0;
+  }
+
+  auto* buf = static_cast<uint8_t*>(std::malloc(static_cast<size_t>(utf8_len)));
+  if (!buf) {
+    return 0;
+  }
+  const int written = ::WideCharToMultiByte(
+      CP_UTF8,
+      0,
+      first_path.c_str(),
+      static_cast<int>(first_path.size()),
+      reinterpret_cast<char*>(buf),
+      utf8_len,
+      nullptr,
+      nullptr);
+  if (written != utf8_len) {
+    std::free(buf);
+    return 0;
+  }
+
+  *out_utf8 = buf;
+  *out_len = static_cast<uint32_t>(utf8_len);
+  return 1;
 }
 
 void lime_free(void* ptr) {

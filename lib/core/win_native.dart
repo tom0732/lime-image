@@ -14,6 +14,15 @@ typedef _PathCallDart = int Function(Pointer<Utf16>);
 typedef _CopyRgbaNative = Int32 Function(Pointer<Uint8>, Int32, Int32);
 typedef _CopyRgbaDart = int Function(Pointer<Uint8>, int, int);
 
+typedef _GetClipboardPathNative = Int32 Function(
+  Pointer<Pointer<Uint8>>,
+  Pointer<Uint32>,
+);
+typedef _GetClipboardPathDart = int Function(
+  Pointer<Pointer<Uint8>>,
+  Pointer<Uint32>,
+);
+
 typedef _FreeNative = Void Function(Pointer<Void>);
 typedef _FreeDart = void Function(Pointer<Void>);
 
@@ -99,6 +108,31 @@ typedef _DecodeImageDart = int Function(
   int,
   int,
   Pointer<Pointer<Uint8>>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+);
+
+typedef _DecodeGifNative = Int32 Function(
+  Pointer<Utf16>,
+  Int32,
+  Int32,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Uint32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+  Pointer<Int32>,
+);
+typedef _DecodeGifDart = int Function(
+  Pointer<Utf16>,
+  int,
+  int,
+  Pointer<Pointer<Uint8>>,
+  Pointer<Uint32>,
+  Pointer<Int32>,
   Pointer<Int32>,
   Pointer<Int32>,
   Pointer<Int32>,
@@ -200,6 +234,24 @@ class NativeDecodedImage {
   final int naturalHeight;
 }
 
+class NativeGifData {
+  const NativeGifData({
+    required this.frames,
+    required this.delaysMs,
+    required this.width,
+    required this.height,
+    required this.naturalWidth,
+    required this.naturalHeight,
+  });
+
+  final List<Uint8List> frames;
+  final List<int> delaysMs;
+  final int width;
+  final int height;
+  final int naturalWidth;
+  final int naturalHeight;
+}
+
 /// Windows 原生辅助库 `lime_native.dll` 的 FFI 绑定。
 ///
 /// 全部耗时 COM / Shell / WIC 调用均通过后台 Isolate 执行，避免阻塞 UI 线程。
@@ -211,6 +263,7 @@ class WinNative {
   static DynamicLibrary? _cachedLib;
   static _NaturalCompareDart? _naturalCompareFn;
   static _DecodeImageDart? _decodeImageFn;
+  static _DecodeGifDart? _decodeGifFn;
   static _FreeDart? _freeFn;
   static _PixOrientDart? _pixOrientFn;
   static _PixRgbaToBgraDart? _pixRgbaToBgraFn;
@@ -274,6 +327,48 @@ class WinNative {
     return Isolate.run(
       () => _callPath(dll, 'lime_copy_file_image_to_clipboard', path),
     );
+  }
+
+  /// 将文件以 CF_HDROP (+ DROPEFFECT_COPY) 写入剪贴板，保留 GIF 等动图原文件。
+  static Future<bool> copyFileDropToClipboard(String path) async {
+    final dll = resolveDllPath();
+    if (dll == null) return false;
+    return Isolate.run(
+      () => _callPath(dll, 'lime_copy_file_drop_to_clipboard', path),
+    );
+  }
+
+  /// 读取 Windows 剪贴板 CF_HDROP 中的首个文件路径。
+  static Future<String?> getClipboardFilePath() async {
+    final dll = resolveDllPath();
+    if (dll == null) return null;
+    return Isolate.run(() {
+      final lib = DynamicLibrary.open(dll);
+      final fn = lib
+          .lookupFunction<_GetClipboardPathNative, _GetClipboardPathDart>(
+            'lime_get_clipboard_file_path',
+          );
+      final freeFn = lib.lookupFunction<_FreeNative, _FreeDart>('lime_free');
+      final outUtf8 = malloc<Pointer<Uint8>>();
+      final outLen = malloc<Uint32>();
+      outUtf8.value = nullptr;
+      outLen.value = 0;
+      try {
+        final rc = fn(outUtf8, outLen);
+        final ptr = outUtf8.value;
+        final len = outLen.value;
+        if (rc != 1 || ptr == nullptr || len == 0) {
+          if (ptr != nullptr) freeFn(ptr.cast<Void>());
+          return null;
+        }
+        final bytes = Uint8List.fromList(ptr.asTypedList(len));
+        freeFn(ptr.cast<Void>());
+        return utf8.decode(bytes, allowMalformed: true);
+      } finally {
+        malloc.free(outUtf8);
+        malloc.free(outLen);
+      }
+    });
   }
 
   static Future<bool> copyRgbaToClipboard(
@@ -522,6 +617,107 @@ class WinNative {
       malloc.free(outH);
       malloc.free(outNatW);
       malloc.free(outNatH);
+    }
+  }
+
+  /// 在当前 Isolate 内调用原生 WIC 多帧 GIF 合成解码（支持单帧容错与延迟读取）。
+  static NativeGifData? decodeGifFileInCurrentIsolate(
+    String path, {
+    int targetWidth = 0,
+    int maxFrames = 1,
+  }) {
+    final lib = _openMainLib();
+    if (lib == null) return null;
+    final fn = _decodeGifFn ??= lib
+        .lookupFunction<_DecodeGifNative, _DecodeGifDart>(
+          'lime_decode_gif_file',
+        );
+    final freeFn = _freeFn ??= lib.lookupFunction<_FreeNative, _FreeDart>(
+      'lime_free',
+    );
+    final wide = path.toNativeUtf16();
+    final outBuf = malloc<Pointer<Uint8>>();
+    final outLen = malloc<Uint32>();
+    final outW = malloc<Int32>();
+    final outH = malloc<Int32>();
+    final outNatW = malloc<Int32>();
+    final outNatH = malloc<Int32>();
+    final outFrames = malloc<Int32>();
+    outBuf.value = nullptr;
+    outLen.value = 0;
+    outW.value = 0;
+    outH.value = 0;
+    outNatW.value = 0;
+    outNatH.value = 0;
+    outFrames.value = 0;
+    try {
+      final rc = fn(
+        wide,
+        targetWidth,
+        maxFrames,
+        outBuf,
+        outLen,
+        outW,
+        outH,
+        outNatW,
+        outNatH,
+        outFrames,
+      );
+      final ptr = outBuf.value;
+      final len = outLen.value;
+      final w = outW.value;
+      final h = outH.value;
+      final natW = outNatW.value;
+      final natH = outNatH.value;
+      final frameCount = outFrames.value;
+      if (rc != 1 ||
+          ptr == nullptr ||
+          len == 0 ||
+          w <= 0 ||
+          h <= 0 ||
+          frameCount <= 0) {
+        if (ptr != nullptr) freeFn(ptr.cast<Void>());
+        return null;
+      }
+      final packed = Uint8List.fromList(ptr.asTypedList(len));
+      freeFn(ptr.cast<Void>());
+
+      final headerBytes = frameCount * 4;
+      final frameBytes = w * h * 4;
+      if (packed.length < headerBytes + frameCount * frameBytes) {
+        return null;
+      }
+      final bd = ByteData.sublistView(packed);
+      final delays = <int>[
+        for (var i = 0; i < frameCount; i++) bd.getInt32(i * 4, Endian.little),
+      ];
+      final frames = <Uint8List>[
+        for (var i = 0; i < frameCount; i++)
+          Uint8List.fromList(
+            Uint8List.sublistView(
+              packed,
+              headerBytes + i * frameBytes,
+              headerBytes + (i + 1) * frameBytes,
+            ),
+          ),
+      ];
+      return NativeGifData(
+        frames: frames,
+        delaysMs: delays,
+        width: w,
+        height: h,
+        naturalWidth: natW > 0 ? natW : w,
+        naturalHeight: natH > 0 ? natH : h,
+      );
+    } finally {
+      malloc.free(wide);
+      malloc.free(outBuf);
+      malloc.free(outLen);
+      malloc.free(outW);
+      malloc.free(outH);
+      malloc.free(outNatW);
+      malloc.free(outNatH);
+      malloc.free(outFrames);
     }
   }
 

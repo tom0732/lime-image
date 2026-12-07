@@ -103,7 +103,7 @@ class DecodedImage {
   final List<AnimFrame> frames;
   final int orientation; // EXIF 1..8
   final int fileBytes;
-  final bool truncatedFrames;
+  bool truncatedFrames;
 
   /// 矢量图（SVG）：帧是按当前 bucket 重新栅格化出来的，
   /// 所以 decodedWidth 可以超过 naturalWidth，放大时值得再栅格化一次。
@@ -117,10 +117,10 @@ class DecodedImage {
   // 流式播放：帧数或内存超过缓存上限的长动图不再全部预解码，
   // 而是留住解码器，播放到哪一帧就解到哪一帧（只保留当前帧 + 上一帧）。
   // ---------------------------------------------------------------------------
-  final ui.Codec? _codec;
+  ui.Codec? _codec;
   final ui.ImageDescriptor? _desc;
   final ui.ImmutableBuffer? _buffer;
-  final int _total;
+  int _total;
 
   /// 解码器下一次 getNextFrame() 会吐出的帧号（解码器到尾会自动绕回 0）
   int _codecNext;
@@ -150,14 +150,16 @@ class DecodedImage {
   }
 
   Future<void> _advanceTo(int t) async {
-    final codec = _codec!;
-    if (_curIndex == t) return;
+    final codec = _codec;
+    if (codec == null || _total <= 1) return;
+    final target = t % _total;
+    if (_curIndex == target) return;
     ui.Image? pending;
     var pendingDuration = Duration.zero;
     var pendingIndex = -1;
     try {
       // GIF 的帧之间有依赖，只能顺序往前解；跳着走就把中间帧解完扔掉
-      while (!_disposed && pendingIndex != t) {
+      while (!_disposed && pendingIndex != target) {
         final f = await codec.getNextFrame();
         if (_disposed) {
           f.image.dispose();
@@ -171,6 +173,7 @@ class DecodedImage {
       }
     } catch (e) {
       debugPrint('[lime image] 动图流式解码失败: $e');
+      await _recoverStreamAfterError();
     }
     if (pending == null) return;
     if (_disposed) {
@@ -186,6 +189,36 @@ class DecodedImage {
           : pendingDuration,
     );
     _curIndex = pendingIndex;
+  }
+
+  /// 流式播放撞上坏帧时，截断到已确认可播帧数并重建 Codec，避免死锁在坏帧上。
+  Future<void> _recoverStreamAfterError() async {
+    if (_disposed) return;
+    final validCount = math.max(1, _codecNext);
+    if (validCount < _total) {
+      _total = validCount;
+      truncatedFrames = true;
+    }
+    final oldCodec = _codec;
+    _codec = null;
+    oldCodec?.dispose();
+    if (_total <= 1 || _desc == null) {
+      _codecNext = 0;
+      return;
+    }
+    try {
+      final fresh = await _desc.instantiateCodec();
+      if (_disposed) {
+        fresh.dispose();
+        return;
+      }
+      _codec = fresh;
+      _codecNext = 0;
+    } catch (e) {
+      debugPrint('[lime image] 重建流式解码器失败: $e');
+      _total = 1;
+      _codecNext = 0;
+    }
   }
 
   /// EXIF 旋转是否交换宽高
@@ -704,34 +737,38 @@ class ImageService {
   Future<ThumbImage?> _decodeThumbFallback(String path, int bucket) async {
     final info = await FormatSniffer.readHeadAndSniff(path);
     if (info.sniff.format.skiaNative) {
-      final orientation = settings.applyExifOrientation
-          ? await _resolveOrientation(path, info)
-          : 1;
-      final buffer = await ui.ImmutableBuffer.fromFilePath(path);
-      ui.ImageDescriptor? desc;
-      ui.Codec? codec;
       try {
-        desc = await ui.ImageDescriptor.encoded(buffer);
-        final natW = desc.width;
-        final natH = desc.height;
-        if (natW <= 0 || natH <= 0) return null;
-        final targetW = math.max(1, math.min(natW, bucket));
-        final targetH = math.max(1, (natH * targetW / natW).round());
-        codec = await desc.instantiateCodec(
-          targetWidth: targetW == natW ? null : targetW,
-          targetHeight: targetW == natW ? null : targetH,
-        );
-        final f = await codec.getNextFrame();
-        return ThumbImage(
-          path: path,
-          image: f.image,
-          orientation: orientation,
-          bucket: bucket,
-        );
-      } finally {
-        codec?.dispose();
-        desc?.dispose();
-        buffer.dispose();
+        final orientation = settings.applyExifOrientation
+            ? await _resolveOrientation(path, info)
+            : 1;
+        final buffer = await ui.ImmutableBuffer.fromFilePath(path);
+        ui.ImageDescriptor? desc;
+        ui.Codec? codec;
+        try {
+          desc = await ui.ImageDescriptor.encoded(buffer);
+          final natW = desc.width;
+          final natH = desc.height;
+          if (natW <= 0 || natH <= 0) return null;
+          final targetW = math.max(1, math.min(natW, bucket));
+          final targetH = math.max(1, (natH * targetW / natW).round());
+          codec = await desc.instantiateCodec(
+            targetWidth: targetW == natW ? null : targetW,
+            targetHeight: targetW == natW ? null : targetH,
+          );
+          final f = await codec.getNextFrame();
+          return ThumbImage(
+            path: path,
+            image: f.image,
+            orientation: orientation,
+            bucket: bucket,
+          );
+        } finally {
+          codec?.dispose();
+          desc?.dispose();
+          buffer.dispose();
+        }
+      } catch (_) {
+        // Skia 对部分畸形图解码失败时，继续尝试外部解码器兜底
       }
     }
 
@@ -952,9 +989,22 @@ class ImageService {
   Future<DecodedImage> _decode(String path, int bucket) async {
     final info = await FormatSniffer.readHeadAndSniff(path);
 
-    // Skia 能直接吃的格式走原路径，一行不改
+    // Skia 能直接吃的格式优先走内置路径，失败时降级外部解码器（WIC / ffmpeg）兜底
     if (info.sniff.format.skiaNative) {
-      return _decodeNative(path, bucket, info);
+      try {
+        return await _decodeNative(path, bucket, info);
+      } catch (e, st) {
+        try {
+          return await _decodeExternal(
+            path,
+            bucket,
+            info.fileBytes,
+            info.sniff,
+          );
+        } catch (_) {
+          Error.throwWithStackTrace(e, st);
+        }
+      }
     }
     // SVG 是矢量：按 bucket 重新栅格化，别塞进位图管线
     if (info.sniff.format == ImageFormat.svg) {
@@ -1068,38 +1118,45 @@ class ImageService {
     const budget = 256 * 1024 * 1024;
     var used = 0;
 
-    for (var i = 0; i < raw.frames.length; i++) {
-      final cost = raw.width * raw.height * 4;
-      if (frames.isNotEmpty && used + cost > budget) {
-        truncated = true;
-        break;
-      }
-      used += cost;
-      final buffer = await ui.ImmutableBuffer.fromUint8List(raw.frames[i]);
-      final desc = ui.ImageDescriptor.raw(
-        buffer,
-        width: raw.width,
-        height: raw.height,
-        pixelFormat: pixelFormat,
-      );
-      ui.Codec? codec;
-      try {
-        codec = await desc.instantiateCodec();
-        final f = await codec.getNextFrame();
-        final d = raw.delays.length > i ? raw.delays[i] : Duration.zero;
-        frames.add(
-          AnimFrame(
-            f.image,
-            d.inMilliseconds <= 10 && raw.frames.length > 1
-                ? const Duration(milliseconds: 100)
-                : d,
-          ),
+    try {
+      for (var i = 0; i < raw.frames.length; i++) {
+        final cost = raw.width * raw.height * 4;
+        if (frames.isNotEmpty && used + cost > budget) {
+          truncated = true;
+          break;
+        }
+        used += cost;
+        final buffer = await ui.ImmutableBuffer.fromUint8List(raw.frames[i]);
+        final desc = ui.ImageDescriptor.raw(
+          buffer,
+          width: raw.width,
+          height: raw.height,
+          pixelFormat: pixelFormat,
         );
-      } finally {
-        codec?.dispose();
-        desc.dispose();
-        buffer.dispose();
+        ui.Codec? codec;
+        try {
+          codec = await desc.instantiateCodec();
+          final f = await codec.getNextFrame();
+          final d = raw.delays.length > i ? raw.delays[i] : Duration.zero;
+          frames.add(
+            AnimFrame(
+              f.image,
+              d.inMilliseconds <= 10 && raw.frames.length > 1
+                  ? const Duration(milliseconds: 100)
+                  : d,
+            ),
+          );
+        } finally {
+          codec?.dispose();
+          desc.dispose();
+          buffer.dispose();
+        }
       }
+    } catch (_) {
+      for (final f in frames) {
+        f.image.dispose();
+      }
+      rethrow;
     }
 
     if (frames.isEmpty) {
@@ -1127,13 +1184,33 @@ class ImageService {
         ? await _resolveOrientation(path, info)
         : 1;
     final buffer = await ui.ImmutableBuffer.fromFilePath(path);
-    return _decodeFromBuffer(
+    var frameErrorTruncated = false;
+    final nativeImg = await _decodeFromBuffer(
       path: path,
       buffer: buffer,
       bucket: bucket,
       fileBytes: info.fileBytes,
       orientation: orientation,
+      onFrameError: () => frameErrorTruncated = true,
     );
+    // Skia 动图解到中途某帧报错（如 Wuffs 报 Could not getPixels for frame N）时，
+    // 尝试交给外部宽容解码器（如 Windows WIC GIF 合成）看能否救回更多帧。
+    if (frameErrorTruncated) {
+      try {
+        final ext = await _decodeExternal(
+          path,
+          bucket,
+          info.fileBytes,
+          info.sniff,
+        );
+        if (ext.frameCount > nativeImg.frameCount) {
+          nativeImg.dispose();
+          return ext;
+        }
+        ext.dispose();
+      } catch (_) {}
+    }
+    return nativeImg;
   }
 
   /// 编码字节 -> DecodedImage。原来 _decode 的主体，抽出来给两条路径共用。
@@ -1143,10 +1220,10 @@ class ImageService {
     required int bucket,
     required int fileBytes,
     required int orientation,
+    VoidCallback? onFrameError,
   }) async {
     ui.ImageDescriptor? desc;
-    ui.Codec? codec;
-    var keepAlive = false; // 流式播放时解码器交给 DecodedImage 管理
+    var keepAlive = false; // 流式播放时解码器与缓冲区交给 DecodedImage 管理
     try {
       desc = await ui.ImageDescriptor.encoded(buffer);
       final natW = desc.width;
@@ -1163,16 +1240,98 @@ class ImageService {
       }
       if (targetW < 1) targetW = 1;
       final targetH = math.max(1, (natH * targetW / natW).round());
+      final scaled = targetW != natW;
+      final canRetryUnscaled = scaled && math.max(natW, natH) <= maxDim;
 
+      ({DecodedImage image, bool keepAlive, bool frameError})? primary;
+      Object? primaryError;
+      StackTrace? primaryStack;
+      try {
+        primary = await _decodeFromDescriptor(
+          path: path,
+          buffer: buffer,
+          desc: desc,
+          natW: natW,
+          natH: natH,
+          targetW: targetW,
+          targetH: targetH,
+          scaled: scaled,
+          fileBytes: fileBytes,
+          orientation: orientation,
+        );
+      } catch (e, st) {
+        primaryError = e;
+        primaryStack = st;
+      }
+
+      // 缩放多帧解码触发 Skia 报错（第 0 帧失败或中途帧失败）时，
+      // 在不超纹理上限的前提下用原尺寸重解一次，往往可直接恢复全部帧。
+      if (canRetryUnscaled && (primary == null || primary.frameError)) {
+        try {
+          final unscaled = await _decodeFromDescriptor(
+            path: path,
+            buffer: buffer,
+            desc: desc,
+            natW: natW,
+            natH: natH,
+            targetW: natW,
+            targetH: natH,
+            scaled: false,
+            fileBytes: fileBytes,
+            orientation: orientation,
+          );
+          if (primary == null ||
+              !unscaled.frameError ||
+              unscaled.image.frameCount > primary.image.frameCount) {
+            primary?.image.dispose();
+            primary = unscaled;
+          } else {
+            unscaled.image.dispose();
+          }
+        } catch (_) {}
+      }
+
+      if (primary == null) {
+        Error.throwWithStackTrace(primaryError!, primaryStack!);
+      }
+      keepAlive = primary.keepAlive;
+      if (primary.frameError) onFrameError?.call();
+      return primary.image;
+    } finally {
+      if (!keepAlive) {
+        desc?.dispose();
+        buffer.dispose();
+      }
+    }
+  }
+
+  Future<({DecodedImage image, bool keepAlive, bool frameError})>
+  _decodeFromDescriptor({
+    required String path,
+    required ui.ImmutableBuffer buffer,
+    required ui.ImageDescriptor desc,
+    required int natW,
+    required int natH,
+    required int targetW,
+    required int targetH,
+    required bool scaled,
+    required int fileBytes,
+    required int orientation,
+  }) async {
+    ui.Codec? codec;
+    final frames = <AnimFrame>[];
+    var keepAlive = false;
+    var committed = false;
+    try {
       codec = await desc.instantiateCodec(
-        targetWidth: targetW == natW ? null : targetW,
-        targetHeight: targetW == natW ? null : targetH,
+        targetWidth: scaled ? targetW : null,
+        targetHeight: scaled ? targetH : null,
       );
 
-      final frames = <AnimFrame>[];
       final maxFrames = math.max(1, settings.animMaxCachedFrames);
       final total = codec.frameCount;
       var truncated = false;
+      var frameError = false;
       if (total <= 1) {
         final f = await codec.getNextFrame();
         frames.add(AnimFrame(f.image, f.duration));
@@ -1189,26 +1348,43 @@ class ImageService {
           ),
         );
         keepAlive = true;
-        return DecodedImage(
-          path: path,
-          naturalWidth: natW,
-          naturalHeight: natH,
-          decodedWidth: frames.first.image.width,
-          frames: frames,
-          orientation: orientation,
-          fileBytes: fileBytes,
-          truncatedFrames: false,
-          stream: codec,
-          streamDescriptor: desc,
-          streamBuffer: buffer,
-          totalFrames: total,
+        committed = true;
+        return (
+          image: DecodedImage(
+            path: path,
+            naturalWidth: natW,
+            naturalHeight: natH,
+            decodedWidth: frames.first.image.width,
+            frames: frames,
+            orientation: orientation,
+            fileBytes: fileBytes,
+            truncatedFrames: false,
+            stream: codec,
+            streamDescriptor: desc,
+            streamBuffer: buffer,
+            totalFrames: total,
+          ),
+          keepAlive: true,
+          frameError: false,
         );
       } else {
-        // 动图：放得下就全部缓存，播放零开销
+        // 动图：放得下就全部缓存，播放零开销；中途某帧损坏时保留已成功解码的前序帧
         const budget = _animBudget;
         var used = 0;
-        for (var i = 0; i < math.min(total, maxFrames); i++) {
-          final f = await codec.getNextFrame();
+        final limit = math.min(total, maxFrames);
+        for (var i = 0; i < limit; i++) {
+          final ui.FrameInfo f;
+          try {
+            f = await codec.getNextFrame();
+          } catch (e) {
+            if (frames.isEmpty) rethrow;
+            debugPrint(
+              '[lime image] 动图第 $i 帧解码失败，保留前 ${frames.length} 帧: $e',
+            );
+            truncated = true;
+            frameError = true;
+            break;
+          }
           final cost = f.image.width * f.image.height * 4;
           if (used + cost > budget && frames.isNotEmpty) {
             f.image.dispose();
@@ -1228,21 +1404,29 @@ class ImageService {
         if (frames.length < total) truncated = true;
       }
 
-      return DecodedImage(
-        path: path,
-        naturalWidth: natW,
-        naturalHeight: natH,
-        decodedWidth: frames.first.image.width,
-        frames: frames,
-        orientation: orientation,
-        fileBytes: fileBytes,
-        truncatedFrames: truncated,
+      committed = true;
+      return (
+        image: DecodedImage(
+          path: path,
+          naturalWidth: natW,
+          naturalHeight: natH,
+          decodedWidth: frames.first.image.width,
+          frames: frames,
+          orientation: orientation,
+          fileBytes: fileBytes,
+          truncatedFrames: truncated,
+        ),
+        keepAlive: false,
+        frameError: frameError,
       );
     } finally {
       if (!keepAlive) {
         codec?.dispose();
-        desc?.dispose();
-        buffer.dispose();
+      }
+      if (!committed) {
+        for (final f in frames) {
+          f.image.dispose();
+        }
       }
     }
   }

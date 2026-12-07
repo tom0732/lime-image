@@ -1996,6 +1996,7 @@ class ViewerState extends ChangeNotifier {
           final ok = await PlatformOps.copyImageToClipboard(
             path,
             decoded: frame,
+            animated: current != null && !current.disposed && current.animated,
           );
           showToast(ok ? lt("已复制图片") : lt("复制失败（缺少系统工具？）"));
         }

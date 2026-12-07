@@ -5,6 +5,8 @@ EXPORTS
     lime_open_with_system
     lime_copy_rgba_to_clipboard
     lime_copy_file_image_to_clipboard
+    lime_copy_file_drop_to_clipboard
+    lime_get_clipboard_file_path
     lime_free
     lime_scan_directory
     lime_natural_compare
@@ -12,6 +14,7 @@ EXPORTS
     lime_get_shell_thumbnail
     lime_probe_image_sizes_batch
     lime_decode_image_file
+    lime_decode_gif_file
     lime_pix_orient
     lime_pix_rgba_to_bgra
     lime_pix_flatten

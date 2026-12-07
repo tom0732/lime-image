@@ -18,6 +18,14 @@ int32_t lime_copy_rgba_to_clipboard(
 // 直接使用 WIC 解码文件并将像素写入 Windows 剪贴板。
 int32_t lime_copy_file_image_to_clipboard(const wchar_t* path);
 
+// 将单个已存在文件以 CF_HDROP (+ DROPEFFECT_COPY) 写入 Windows 剪贴板，
+// 用于复制 GIF 等动图到微信/QQ/资源管理器时保留完整动态文件而非首帧静态位图。
+int32_t lime_copy_file_drop_to_clipboard(const wchar_t* path);
+
+// 读取 Windows 剪贴板中 CF_HDROP 的首个文件路径（UTF-8），由调用方 lime_free 释放。
+// 返回 1 表示命中，0 表示剪贴板中无有效文件路径。
+int32_t lime_get_clipboard_file_path(uint8_t** out_utf8, uint32_t* out_len);
+
 // 释放由 lime_native.dll 分配并返回给 Dart 的缓冲区。
 void lime_free(void* ptr);
 
@@ -87,6 +95,23 @@ int32_t lime_decode_image_file(
     int32_t* out_h,
     int32_t* out_nat_w,
     int32_t* out_nat_h);
+
+// 使用 Windows WIC 宽容解码并按 GIF 规范合成多帧动画（支持 disposal / 偏移 / 延迟 / 单帧容错）。
+// max_frames <= 0 时按 1 处理；target_width > 0 且小于画布宽时按比例降采样。
+// 输出紧凑缓冲（由调用方 lime_free 释放）：
+//   [int32_t delay_ms[out_frame_count]][uint8_t pbgra[out_frame_count * out_w * out_h * 4]]
+// 返回：1 = 成功（至少合成 1 帧），0 = 失败或不支持，-1 = 参数错误。
+int32_t lime_decode_gif_file(
+    const wchar_t* path,
+    int32_t target_width,
+    int32_t max_frames,
+    uint8_t** out_buf,
+    uint32_t* out_len,
+    int32_t* out_w,
+    int32_t* out_h,
+    int32_t* out_nat_w,
+    int32_t* out_nat_h,
+    int32_t* out_frame_count);
 
 // 按 EXIF 方向码 (1..8) 重排 32bpp 像素（code>=5 时输出尺寸宽高互换）。
 int32_t lime_pix_orient(

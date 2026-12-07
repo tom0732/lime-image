@@ -273,16 +273,30 @@ Add-Type -AssemblyName Microsoft.VisualBasic
   static Future<void> copyText(String text) =>
       Clipboard.setData(ClipboardData(text: text));
 
-  /// 把图片放进系统剪贴板。Windows 优先原生 WIC 读原图直写 CF_DIBV5/CF_DIB，
-  /// 不支持时回退到已解码内存帧像素，彻底避免 PowerShell 启动卡顿。
+  /// 动图或 GIF 文件复制时优先以文件引用（Windows CF_HDROP）写入剪贴板，
+  /// 避免被降级成首帧静态位图，确保粘贴到微信/QQ 等聊天窗口仍为动态图。
+  static bool shouldCopyAsFileDrop(String path, {bool animated = false}) =>
+      animated || p.extension(path).toLowerCase() == '.gif';
+
+  /// 把图片放进系统剪贴板。
+  /// 动图/GIF 在 Windows 上直写 CF_HDROP 文件引用以保留完整动画；
+  /// 静图优先原生 WIC 读原图直写 CF_DIBV5/CF_DIB，不支持时回退已解码帧像素。
   static Future<bool> copyImageToClipboard(
     String path, {
     ui.Image? decoded,
+    bool animated = false,
   }) async {
     try {
+      final preferFileDrop = shouldCopyAsFileDrop(path, animated: animated);
       if (Platform.isWindows) {
         if (WinNative.isAvailable) {
-          if (await WinNative.copyFileImageToClipboard(path)) return true;
+          if (preferFileDrop && await WinNative.copyFileDropToClipboard(path)) {
+            return true;
+          }
+          if (!preferFileDrop &&
+              await WinNative.copyFileImageToClipboard(path)) {
+            return true;
+          }
           if (decoded != null) {
             final data = await decoded.toByteData(
               format: ui.ImageByteFormat.rawStraightRgba,
@@ -302,10 +316,15 @@ Add-Type -AssemblyName Microsoft.VisualBasic
           }
           return false;
         }
-        final script =
-            "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
-            "\$img=[System.Drawing.Image]::FromFile('${path.replaceAll("'", "''")}'); "
-            "[System.Windows.Forms.Clipboard]::SetImage(\$img); \$img.Dispose()";
+        final escaped = path.replaceAll("'", "''");
+        final script = preferFileDrop
+            ? "Add-Type -AssemblyName System.Windows.Forms; "
+                  "\$c=New-Object System.Collections.Specialized.StringCollection; "
+                  "[void]\$c.Add('$escaped'); "
+                  "[System.Windows.Forms.Clipboard]::SetFileDropList(\$c)"
+            : "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+                  "\$img=[System.Drawing.Image]::FromFile('$escaped'); "
+                  "[System.Windows.Forms.Clipboard]::SetImage(\$img); \$img.Dispose()";
         final r = await Process.run('powershell', [
           '-NoProfile',
           '-STA',
@@ -314,10 +333,11 @@ Add-Type -AssemblyName Microsoft.VisualBasic
         ]);
         return r.exitCode == 0;
       } else if (Platform.isMacOS) {
-        final r = await Process.run('osascript', [
-          '-e',
-          'set the clipboard to (read (POSIX file "${path.replaceAll('"', '\\"')}") as JPEG picture)',
-        ]);
+        final escaped = path.replaceAll('"', '\\"');
+        final expr = preferFileDrop
+            ? 'set the clipboard to (POSIX file "$escaped")'
+            : 'set the clipboard to (read (POSIX file "$escaped") as JPEG picture)';
+        final r = await Process.run('osascript', ['-e', expr]);
         return r.exitCode == 0;
       } else {
         final mime = _mimeOf(path);
@@ -332,8 +352,16 @@ Add-Type -AssemblyName Microsoft.VisualBasic
     }
   }
 
-  /// 从剪贴板读取文件路径（多数文件管理器复制文件后为文本或 uri-list）
+  /// 从剪贴板读取文件路径（Windows 优先读取 CF_HDROP，再回退文本 / uri-list）
   static Future<String?> clipboardImagePath() async {
+    if (Platform.isWindows && WinNative.isAvailable) {
+      final dropped = await WinNative.getClipboardFilePath();
+      if (dropped != null &&
+          dropped.isNotEmpty &&
+          await File(dropped).exists()) {
+        return dropped;
+      }
+    }
     final data = await Clipboard.getData(Clipboard.kTextPlain);
     var text = data?.text?.trim();
     if (text == null || text.isEmpty) return null;

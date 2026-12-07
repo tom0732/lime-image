@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:limeimage/batch/engine/convert_engine.dart';
 import 'package:limeimage/batch/engine/pixels.dart';
+import 'package:limeimage/core/platform_ops.dart';
 import 'package:limeimage/core/win_native.dart';
 import 'package:path/path.dart' as p;
 
@@ -61,6 +62,39 @@ Uint8List _minimalGifHeader(int w, int h) {
   data.setUint16(6, w, Endian.little);
   data.setUint16(8, h, Endian.little);
   return data.buffer.asUint8List();
+}
+
+/// 构造合法 2x2 多帧 GIF89a（帧 0 全红 60ms，帧 1 偏移 (1,1) 局部绿 120ms）。
+/// [corruptThirdFrame] 为 true 时追加一帧带非法 LZW 码且截断的第 3 帧。
+Uint8List _animatedGif2x2({bool corruptThirdFrame = false}) {
+  final b = BytesBuilder();
+  // Header + Logical Screen Descriptor (2x2, 4-color global palette)
+  b.add([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]);
+  b.add([0x02, 0x00, 0x02, 0x00, 0x91, 0x00, 0x00]);
+  // Global Color Table: 0=Red, 1=Green, 2=Blue, 3=Black
+  b.add([255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0]);
+  // NETSCAPE2.0 loop extension
+  b.add([
+    0x21, 0xFF, 0x0B, 0x4E, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, //
+    0x2E, 0x30, 0x03, 0x01, 0x00, 0x00, 0x00,
+  ]);
+  // Frame 0: GCE (disposal=1, delay=6cs=60ms) + 2x2 solid color 0 (Red)
+  b.add([0x21, 0xF9, 0x04, 0x04, 0x06, 0x00, 0x00, 0x00]);
+  b.add([0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00]);
+  b.add([0x02, 0x03, 0x04, 0x00, 0x05, 0x00]);
+  // Frame 1: GCE (disposal=1, delay=12cs=120ms) + 1x1 at (1,1) color 1 (Green)
+  b.add([0x21, 0xF9, 0x04, 0x04, 0x0C, 0x00, 0x00, 0x00]);
+  b.add([0x2C, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00]);
+  b.add([0x02, 0x02, 0x4C, 0x01, 0x00]);
+  if (corruptThirdFrame) {
+    // Frame 2: 头部合法但 LZW 出现越界非法码 (code=7 > avail=6) 且缺少结尾
+    b.add([0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00]);
+    b.add([0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00]);
+    b.add([0x02, 0x03, 0x3C, 0x00, 0x00]);
+  } else {
+    b.addByte(0x3B);
+  }
+  return b.toBytes();
 }
 
 /// 构造最小 JPEG（SOI + SOF0 + EOI）。
@@ -570,5 +604,69 @@ void main() {
     final rs = trimBounds(solid, 0, 0);
     final ds = trimBoundsDart(solid, 0, 0);
     expect((rs.x, rs.y, rs.w, rs.h), (ds.x, ds.y, ds.w, ds.h));
+  });
+
+  test('PlatformOps 动图剪贴板路由与 Windows CF_HDROP 读写往返', () async {
+    expect(PlatformOps.shouldCopyAsFileDrop('a.gif'), isTrue);
+    expect(PlatformOps.shouldCopyAsFileDrop('A.GIF'), isTrue);
+    expect(PlatformOps.shouldCopyAsFileDrop('a.webp', animated: true), isTrue);
+    expect(PlatformOps.shouldCopyAsFileDrop('a.png', animated: true), isTrue);
+    expect(PlatformOps.shouldCopyAsFileDrop('a.png'), isFalse);
+    expect(PlatformOps.shouldCopyAsFileDrop('a.jpg'), isFalse);
+
+    if (!WinNative.isAvailable) return;
+    final dir = await Directory.systemTemp.createTemp('lime_native_hdrop_');
+    try {
+      final gif = File(p.join(dir.path, 'anim.gif'));
+      await gif.writeAsBytes(_animatedGif2x2());
+      expect(
+        await PlatformOps.copyImageToClipboard(gif.path, animated: true),
+        isTrue,
+      );
+      final clipPath = await WinNative.getClipboardFilePath();
+      expect(clipPath, isNotNull);
+      expect(p.equals(clipPath!, p.absolute(gif.path)), isTrue);
+
+      final missing = p.join(dir.path, 'missing.gif');
+      expect(await WinNative.copyFileDropToClipboard(missing), isFalse);
+    } finally {
+      await dir.delete(recursive: true);
+    }
+  });
+
+  test('WinNative 多帧 GIF 画布合成与末帧损坏容错', () async {
+    if (!WinNative.isAvailable) return;
+    final dir = await Directory.systemTemp.createTemp('lime_native_gif_');
+    try {
+      final okGif = File(p.join(dir.path, 'ok.gif'));
+      await okGif.writeAsBytes(_animatedGif2x2());
+      final decoded = WinNative.decodeGifFileInCurrentIsolate(
+        okGif.path,
+        maxFrames: 10,
+      );
+      expect(decoded, isNotNull);
+      expect(decoded!.frames.length, 2);
+      expect((decoded.width, decoded.height), (2, 2));
+      expect(decoded.delaysMs, [60, 120]);
+      // 帧 0：全红 (PBGRA = 0, 0, 255, 255)
+      expect(decoded.frames[0].sublist(0, 4), [0, 0, 255, 255]);
+      expect(decoded.frames[0].sublist(12, 16), [0, 0, 255, 255]);
+      // 帧 1：(0,0) 保留帧 0 红色，(1,1) 局部叠加绿色
+      expect(decoded.frames[1].sublist(0, 4), [0, 0, 255, 255]);
+      expect(decoded.frames[1].sublist(12, 16), [0, 255, 0, 255]);
+
+      final badGif = File(p.join(dir.path, 'corrupt_tail.gif'));
+      await badGif.writeAsBytes(_animatedGif2x2(corruptThirdFrame: true));
+      final recovered = WinNative.decodeGifFileInCurrentIsolate(
+        badGif.path,
+        maxFrames: 10,
+      );
+      expect(recovered, isNotNull);
+      expect(recovered!.frames.length, greaterThanOrEqualTo(2));
+      expect(recovered.frames[0].sublist(0, 4), [0, 0, 255, 255]);
+      expect(recovered.frames[1].sublist(12, 16), [0, 255, 0, 255]);
+    } finally {
+      await dir.delete(recursive: true);
+    }
   });
 }

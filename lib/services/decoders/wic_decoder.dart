@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 
+import '../../core/win_native.dart';
 import 'decoder.dart';
 import 'format_sniffer.dart';
 import 'wic_ffi.dart';
@@ -106,10 +107,49 @@ class WicDecoder implements RawDecoder {
     if (!Platform.isWindows) {
       throw DecoderException(id, '仅 Windows 可用');
     }
+    // GIF 子帧需要按逻辑画布与 disposal 合成，交由原生 WIC 合成解码器处理
+    if (WinNative.isAvailable && _isGifFileSync(path)) {
+      final gif = WinNative.decodeGifFileInCurrentIsolate(
+        path,
+        targetWidth: targetWidth,
+        maxFrames: maxFrames,
+      );
+      if (gif != null && gif.frames.isNotEmpty) {
+        return RawImageData.pixels(
+          frames: gif.frames,
+          width: gif.width,
+          height: gif.height,
+          format: RawPixelFormat.bgra8888,
+          naturalWidth: gif.naturalWidth,
+          naturalHeight: gif.naturalHeight,
+          decoderId: id,
+          delays: [for (final ms in gif.delaysMs) Duration(milliseconds: ms)],
+        );
+      }
+    }
     if (!_ensureFactory()) {
       throw DecoderException(id, 'IWICImagingFactory 创建失败');
     }
     return _decodeSync(path, targetWidth, maxFrames);
+  }
+
+  static bool _isGifFileSync(String path) {
+    RandomAccessFile? f;
+    try {
+      f = File(path).openSync();
+      final head = f.readSync(6);
+      return head.length >= 6 &&
+          head[0] == 0x47 &&
+          head[1] == 0x49 &&
+          head[2] == 0x46 &&
+          head[3] == 0x38 &&
+          (head[4] == 0x37 || head[4] == 0x39) &&
+          head[5] == 0x61;
+    } catch (_) {
+      return false;
+    } finally {
+      f?.closeSync();
+    }
   }
 
   RawImageData _decodeSync(String path, int targetWidth, int maxFrames) {
@@ -168,6 +208,9 @@ class WicDecoder implements RawDecoder {
             pixelFrames.add(r.pixels);
             outW = r.width;
             outH = r.height;
+          } catch (_) {
+            if (pixelFrames.isEmpty) rethrow;
+            break;
           } finally {
             comRelease(frame);
           }

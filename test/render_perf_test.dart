@@ -454,4 +454,38 @@ void main() {
     final tiffSize = parseImageSize(tiff.buffer.asUint8List());
     expect((tiffSize?.width, tiffSize?.height), (1024, 768));
   });
+
+  test('ImageService 遇到末帧损坏截断的 GIF 时自动容错打开而不黑屏报错', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final dir = await Directory.systemTemp.createTemp('lime_bad_gif_');
+    addTearDown(() => deleteTempDir(dir));
+
+    // 3 帧 GIF：前 2 帧完整，第 3 帧含非法 LZW 码并截断（复现 Could not getPixels）
+    final badGifBytes = Uint8List.fromList([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, // GIF89a
+      0x02, 0x00, 0x02, 0x00, 0x91, 0x00, 0x00, // 2x2, 4-color GCT
+      255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, // R, G, B, Black
+      0x21, 0xF9, 0x04, 0x04, 0x06, 0x00, 0x00, 0x00, // Frame 0 GCE
+      0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, //
+      0x02, 0x03, 0x04, 0x00, 0x05, 0x00, //
+      0x21, 0xF9, 0x04, 0x04, 0x0C, 0x00, 0x00, 0x00, // Frame 1 GCE
+      0x2C, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, //
+      0x02, 0x02, 0x4C, 0x01, 0x00, //
+      0x21, 0xF9, 0x04, 0x04, 0x0A, 0x00, 0x00, 0x00, // Frame 2 GCE (corrupt)
+      0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00, //
+      0x02, 0x03, 0x3C, 0x00, 0x00,
+    ]);
+    final gifFile = File('${dir.path}/corrupt_frame2.gif')
+      ..writeAsBytesSync(badGifBytes);
+
+    final settings = Settings()..decodeInIsolate = false;
+    final svc = ImageService(settings);
+    addTearDown(svc.dispose);
+
+    final img = await svc.load(gifFile.path, targetWidth: 256);
+    expect(img.disposed, isFalse);
+    expect((img.naturalWidth, img.naturalHeight), (2, 2));
+    expect(img.frameCount, greaterThanOrEqualTo(2));
+    expect(img.animated, isTrue);
+  });
 }
