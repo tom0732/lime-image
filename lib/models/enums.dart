@@ -46,6 +46,23 @@ enum WheelAction {
   String get label => lt(_label);
 }
 
+/// 鼠标左键单击可绑定的动作（每种查看方式可独立设置）
+enum ClickAction {
+  none('无'),
+  leftRightPage('左右区域翻页'),
+  nextImage('下一张'),
+  prevImage('上一张'),
+  toggleZoom('原始大小 / 适应窗口'),
+  toggleFullscreen('切换全屏'),
+  maximize('最大化'),
+  togglePlay('暂停 / 播放动图'),
+  closeWindow('关闭窗口');
+
+  const ClickAction(this._label);
+  final String _label;
+  String get label => lt(_label);
+}
+
 enum DragButton {
   left('左键'),
   middle('中键'),

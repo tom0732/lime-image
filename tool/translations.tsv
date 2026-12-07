@@ -494,3 +494,5 @@ ffmpeg 没有 AV1 编码器|ffmpeg has no AV1 encoder|ffmpeg に AV1 エンコ�
 尺寸小于对齐倍数|Smaller than the alignment multiple|整列倍数より小さいサイズ|정렬 배수보다 작은 크기
 平滑缩放|Smooth zoom|スムーズズーム|부드러운 확대/축소
 缩放平滑时长|Smooth zoom duration|スムーズズーム時間|부드러운 확대/축소 시간
+左键单击|Left click|左クリック|좌클릭
+左右区域翻页|Left/right click to flip|左右クリックでページ送り|좌우 클릭 페이지 이동

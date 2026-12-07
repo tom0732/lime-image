@@ -116,8 +116,14 @@ class ViewerState extends ChangeNotifier {
   Rect? _boundsBeforeOverlay;
   Rect? _pendingWindowBounds;
   bool _pendingBoundsCompensateOrigin = false;
+  bool _pendingBoundsStripOrigin = false;
   int _pendingBoundsZoomEpoch = 0;
   int _zoomSessionEpoch = 0;
+  Rect? _pendingOriginFrom;
+  Rect? _pendingOriginTo;
+  int _pendingOriginEpoch = 0;
+  bool _pendingOriginClamp = false;
+  bool _pendingOriginStrip = false;
   bool _applyingWindowBounds = false;
   DateTime? _programmaticResizeUntil;
   bool _needsWindowFitOnMetrics = false;
@@ -150,6 +156,7 @@ class ViewerState extends ChangeNotifier {
   void Function(double factor, Offset focal)? onSmoothZoom;
   void Function(double factor, Offset focal)? onStripSmoothZoom;
   void Function(Offset delta)? onWindowOriginShifted;
+  void Function(Offset delta)? onStripWindowOriginShifted;
   VoidCallback? onCancelSmoothZoom;
   VoidCallback? onCancelStripSmoothZoom;
 
@@ -694,11 +701,12 @@ class ViewerState extends ChangeNotifier {
     _zoomSettleTimer = null;
     _zoomSessionActive = false;
     _zoomSessionEpoch++;
+    _clearPendingOriginShift();
     onCancelSmoothZoom?.call();
     onCancelStripSmoothZoom?.call();
   }
 
-  /// 准备平滑缩放会话：小窗贴图模式下按需预扩全透明窗口，避免缩放帧中反复 resize。
+  /// 准备平滑缩放会话：小窗贴图模式下按需一次预扩透明窗口至工作区，避免缩放帧中反复 resize。
   void prepareSmoothZoomWindow(Offset focal, double targetScale) {
     _zoomSettleTimer?.cancel();
     _zoomSettleTimer = null;
@@ -731,6 +739,61 @@ class ViewerState extends ChangeNotifier {
     }
   }
 
+  /// 滚动模式（漫画 / 长图）缩放前按需一次性预扩窗口至工作区，避免连续滚轮反复 resize。
+  void prepareStripSmoothZoomWindow(Size targetStripContentSize) {
+    if (!_canAutoFitWindow ||
+        !mode.isScrollMode ||
+        targetStripContentSize.isEmpty) {
+      return;
+    }
+    _zoomSessionActive = true;
+    final currentBounds = _appliedWindowBounds ?? _windowBounds!;
+    final desired = WindowFit.computeBoundsForStrip(
+      stripContentSize: targetStripContentSize,
+      currentBounds: currentBounds,
+      workArea: _workArea!,
+      chromeHeight: _chromeHeight,
+    );
+    final expanded = WindowFit.computeExpandedZoomBounds(
+      currentBounds: currentBounds,
+      targetBounds: desired,
+      workArea: _workArea!,
+    );
+    if (!_boundsNearEqual(expanded, _windowBounds)) {
+      _scheduleWindowBounds(
+        expanded,
+        compensateZoomOrigin: true,
+        stripOrigin: true,
+      );
+    }
+  }
+
+  /// 滚动模式平滑缩放停手后，一次静默收口贴合最终条带尺寸。
+  void settleStripSmoothZoomWindow(Size finalStripContentSize) {
+    _zoomSessionActive = false;
+    if (!_canAutoFitWindow ||
+        !mode.isScrollMode ||
+        finalStripContentSize.isEmpty) {
+      return;
+    }
+    final currentBounds = _appliedWindowBounds ?? _windowBounds!;
+    final target = WindowFit.computeBoundsForStrip(
+      stripContentSize: finalStripContentSize,
+      currentBounds: currentBounds,
+      workArea: _workArea!,
+      chromeHeight: _chromeHeight,
+    );
+    if (_boundsNearEqual(target, _appliedWindowBounds)) {
+      _windowBounds = target;
+      return;
+    }
+    _scheduleWindowBounds(
+      target,
+      compensateZoomOrigin: true,
+      stripOrigin: true,
+    );
+  }
+
   /// 推进一帧平滑缩放（仅递增 transformTick，不触发整棵 widget 树重建或窗口 resize）。
   void stepSmoothZoom(Offset focal, double nextScale) {
     final c = contentSize;
@@ -750,9 +813,9 @@ class ViewerState extends ChangeNotifier {
     _bump();
   }
 
-  /// 平滑缩放动画收敛后延迟短暂防抖，随后将透明窗口静默收口贴紧最终图片。
+  /// 平滑缩放动画收敛后延迟防抖，随后将透明窗口静默收口贴紧最终图片。
   void scheduleSmoothZoomSettle({
-    Duration delay = const Duration(milliseconds: 140),
+    Duration delay = const Duration(milliseconds: 500),
   }) {
     _zoomSettleTimer?.cancel();
     if (!_zoomSessionActive) return;
@@ -811,21 +874,45 @@ class ViewerState extends ChangeNotifier {
 
   void _clampOffsetForSmoothZoom() {
     final c = contentSize * tr.scale;
-    final bounds = _appliedWindowBounds ?? _windowBounds;
-    final vp = bounds != null
-        ? Size(bounds.width, math.max(1.0, bounds.height - _chromeHeight))
-        : viewport;
-    if (vp.isEmpty) return;
-    double dx = tr.offset.dx, dy = tr.offset.dy;
-    if (c.width > vp.width) {
-      dx = dx.clamp(vp.width - c.width, 0.0);
-    } else {
-      dx = dx.clamp(0.0, vp.width - c.width);
+    final applied = _appliedWindowBounds ?? _windowBounds;
+    final target = _windowBounds ?? applied;
+    if (applied == null || target == null) {
+      final vp = viewport;
+      if (vp.isEmpty) return;
+      double dx = tr.offset.dx, dy = tr.offset.dy;
+      if (c.width > vp.width) {
+        dx = dx.clamp(vp.width - c.width, 0.0);
+      } else {
+        dx = dx.clamp(0.0, vp.width - c.width);
+      }
+      if (c.height > vp.height) {
+        dy = dy.clamp(vp.height - c.height, 0.0);
+      } else {
+        dy = dy.clamp(0.0, vp.height - c.height);
+      }
+      tr.offset = Offset(dx, dy);
+      return;
     }
-    if (c.height > vp.height) {
-      dy = dy.clamp(vp.height - c.height, 0.0);
+    // 将目标预扩窗口映射到当前窗口坐标系，避免预扩生效前旧小窗边缘反扯画面。
+    final minX = target.left - applied.left;
+    final maxX = target.right - applied.left;
+    final minY = target.top - applied.top;
+    final maxY = math.max(
+      minY + 1.0,
+      target.bottom - applied.top - _chromeHeight,
+    );
+    final vpW = math.max(1.0, maxX - minX);
+    final vpH = math.max(1.0, maxY - minY);
+    double dx = tr.offset.dx, dy = tr.offset.dy;
+    if (c.width > vpW) {
+      dx = dx.clamp(maxX - c.width, minX);
     } else {
-      dy = dy.clamp(0.0, vp.height - c.height);
+      dx = dx.clamp(minX, maxX - c.width);
+    }
+    if (c.height > vpH) {
+      dy = dy.clamp(maxY - c.height, minY);
+    } else {
+      dy = dy.clamp(minY, maxY - c.height);
     }
     tr.offset = Offset(dx, dy);
   }
@@ -836,9 +923,10 @@ class ViewerState extends ChangeNotifier {
     final targetScale = tr.scale * factor;
 
     if (_canAutoFitWindow && !mode.isScrollMode) {
+      final currentBounds = _appliedWindowBounds ?? _windowBounds!;
       final plan = WindowFit.computeForZoom(
         contentSize: c,
-        currentBounds: _windowBounds!,
+        currentBounds: currentBounds,
         workArea: _workArea!,
         oldScale: tr.scale,
         oldOffset: tr.offset,
@@ -850,15 +938,29 @@ class ViewerState extends ChangeNotifier {
         bottomReserved: _bottomChromeHeight,
         centerSmallImages: settings.centerSmallImages,
       );
-      if ((plan.scale - tr.scale).abs() < 1e-9 &&
+      final sameScale = (plan.scale - tr.scale).abs() < 1e-9;
+      final sameBounds = _boundsNearEqual(plan.windowBounds, currentBounds);
+      if (sameScale &&
+          sameBounds &&
           (plan.offset - tr.offset).distance < 1e-6) {
         return;
       }
+      if (sameBounds) {
+        tr.scale = plan.scale;
+        tr.offset = plan.offset;
+        _rememberLock();
+        markInteracting();
+        if (notify) _bump();
+        return;
+      }
+      // 先在当前窗口坐标系按焦点缩放，待新窗口尺寸到达同帧时再同步平移原点，
+      // 消除旧窗口先按新坐标画 1 帧导致的错位跳闪。
+      final safeOld = tr.scale > 0 ? tr.scale : 1.0;
+      tr.offset = focal - (focal - tr.offset) * (plan.scale / safeOld);
       tr.scale = plan.scale;
-      tr.offset = plan.offset;
       _rememberLock();
       markInteracting();
-      _scheduleWindowBounds(plan.windowBounds);
+      _scheduleWindowBounds(plan.windowBounds, compensateZoomOrigin: true);
       if (notify) _bump();
       return;
     }
@@ -979,6 +1081,15 @@ class ViewerState extends ChangeNotifier {
       windowManager.setAlwaysOnTop(alwaysOnTop);
     }
     if (image != null) applyFitForMode();
+  }
+
+  /// 在 LayoutBuilder 拿到窗口新尺寸的同一帧内同步消费原点补偿，
+  /// 确保新窗口首帧绘制就落在屏幕原位，彻底消除扩窗 / 收口错帧跳闪。
+  void syncViewportBeforeBuild(Size size, double dpr) {
+    if (size.isEmpty) return;
+    final dprChanged = (dpr - devicePixelRatio).abs() > 1e-6;
+    if (dprChanged) return;
+    _applyPendingOriginShift(layoutViewport: size);
   }
 
   void setViewport(Size size, double dpr) {
@@ -1135,17 +1246,89 @@ class ViewerState extends ChangeNotifier {
         (a.height - b.height).abs() < 0.5;
   }
 
-  void _scheduleWindowBounds(Rect target, {bool compensateZoomOrigin = false}) {
+  void _clearPendingOriginShift() {
+    _pendingOriginFrom = null;
+    _pendingOriginTo = null;
+    _pendingOriginClamp = false;
+    _pendingOriginStrip = false;
+  }
+
+  void _applyPendingOriginShift({Size? layoutViewport, bool force = false}) {
+    final from = _pendingOriginFrom;
+    final to = _pendingOriginTo;
+    if (from == null || to == null) return;
+    if (_pendingOriginEpoch != _zoomSessionEpoch || image == null) {
+      _clearPendingOriginShift();
+      return;
+    }
+    final expectedVp = Size(
+      to.width,
+      math.max(1.0, to.height - _chromeHeight),
+    );
+    if (!force) {
+      if (layoutViewport == null) return;
+      final prevVp = Size(
+        from.width,
+        math.max(1.0, from.height - _chromeHeight),
+      );
+      final distToNew =
+          (layoutViewport.width - expectedVp.width).abs() +
+          (layoutViewport.height - expectedVp.height).abs();
+      final distToOld =
+          (layoutViewport.width - prevVp.width).abs() +
+          (layoutViewport.height - prevVp.height).abs();
+      if (distToNew > 4.0 || distToNew >= distToOld) return;
+    }
+    final originDelta = from.topLeft - to.topLeft;
+    final shouldClamp = _pendingOriginClamp && !_zoomSessionActive;
+    final isStrip = _pendingOriginStrip;
+    _clearPendingOriginShift();
+    _appliedWindowBounds = to;
+    if (layoutViewport != null) {
+      viewport = layoutViewport;
+    }
+    if (isStrip) {
+      if (originDelta != Offset.zero) {
+        stripTransform.offset += originDelta;
+        onStripWindowOriginShifted?.call(originDelta);
+      }
+      if (force) _bump();
+      return;
+    }
+    if (originDelta != Offset.zero) {
+      tr.offset += originDelta;
+      onWindowOriginShifted?.call(originDelta);
+    }
+    if (shouldClamp) {
+      final vp = layoutViewport ?? expectedVp;
+      tr.offset = WindowFit.clampOffsetForViewport(
+        tr.offset,
+        contentSize * tr.scale,
+        vp,
+        centerSmallImages: settings.centerSmallImages,
+      );
+      _rememberLock();
+    }
+    if (force) _bump();
+  }
+
+  void _scheduleWindowBounds(
+    Rect target, {
+    bool compensateZoomOrigin = false,
+    bool stripOrigin = false,
+  }) {
     final prev = _windowBounds;
     if (_boundsNearEqual(prev, target)) {
       return;
     }
     if (!compensateZoomOrigin) {
       _zoomSessionEpoch++;
+      _clearPendingOriginShift();
     }
     _windowBounds = target;
     _pendingWindowBounds = target;
     _pendingBoundsCompensateOrigin = compensateZoomOrigin;
+    _pendingBoundsStripOrigin = stripOrigin;
     _pendingBoundsZoomEpoch = _zoomSessionEpoch;
     _programmaticResizeUntil = DateTime.now().add(
       const Duration(milliseconds: 450),
@@ -1162,18 +1345,34 @@ class ViewerState extends ChangeNotifier {
       while (_pendingWindowBounds != null && !closing) {
         final target = _pendingWindowBounds!;
         final compensate = _pendingBoundsCompensateOrigin;
+        final stripOrigin = _pendingBoundsStripOrigin;
         final epoch = _pendingBoundsZoomEpoch;
         _pendingWindowBounds = null;
         _pendingBoundsCompensateOrigin = false;
+        _pendingBoundsStripOrigin = false;
         final prevApplied = _appliedWindowBounds ?? _windowBounds;
         _programmaticResizeUntil = DateTime.now().add(
           const Duration(milliseconds: 450),
         );
+        if (compensate &&
+            epoch == _zoomSessionEpoch &&
+            prevApplied != null &&
+            image != null) {
+          _pendingOriginFrom = prevApplied;
+          _pendingOriginTo = target;
+          _pendingOriginEpoch = epoch;
+          _pendingOriginClamp = !_zoomSessionActive;
+          _pendingOriginStrip = stripOrigin;
+        } else {
+          _clearPendingOriginShift();
+        }
         try {
           await windowManager.setBounds(target);
         } catch (_) {
+          _clearPendingOriginShift();
           _appliedWindowBounds = target;
           if (compensate &&
+              !stripOrigin &&
               epoch == _zoomSessionEpoch &&
               !_zoomSessionActive &&
               image != null) {
@@ -1192,30 +1391,11 @@ class ViewerState extends ChangeNotifier {
           }
           break;
         }
-        _appliedWindowBounds = target;
-        if (compensate &&
-            epoch == _zoomSessionEpoch &&
-            prevApplied != null &&
-            image != null) {
-          final originDelta = prevApplied.topLeft - target.topLeft;
-          if (originDelta != Offset.zero) {
-            tr.offset += originDelta;
-            onWindowOriginShifted?.call(originDelta);
-          }
-          if (!_zoomSessionActive) {
-            final vp = Size(
-              target.width,
-              math.max(1.0, target.height - _chromeHeight),
-            );
-            tr.offset = WindowFit.clampOffsetForViewport(
-              tr.offset,
-              contentSize * tr.scale,
-              vp,
-              centerSmallImages: settings.centerSmallImages,
-            );
-            _rememberLock();
-          }
-          _bump();
+        // 若 LayoutBuilder 已在窗口新尺寸到达同帧消费过补偿，则此处自动幂等跳过。
+        if (_pendingOriginTo != null) {
+          _applyPendingOriginShift(force: true);
+        } else {
+          _appliedWindowBounds = target;
         }
       }
     } finally {
@@ -1978,6 +2158,54 @@ class ViewerState extends ChangeNotifier {
     }
     stripWheelPan?.call(Offset.zero);
     panStripBy(delta);
+  }
+
+  /// 执行当前查看方式配置的鼠标左键单击动作（覆盖全部 9 种查看方式）。
+  void handleLeftClick(Offset localPos, Size canvasSize) {
+    final action = settings.mouseFor(mode).leftClick;
+    switch (action) {
+      case ClickAction.none:
+        return;
+      case ClickAction.leftRightPage:
+        final width = canvasSize.width > 0 ? canvasSize.width : viewport.width;
+        final goPrev = width > 0 && localPos.dx < width / 2;
+        unawaited(navigate(goPrev ? -1 : 1));
+      case ClickAction.nextImage:
+        unawaited(navigate(1));
+      case ClickAction.prevImage:
+        unawaited(navigate(-1));
+      case ClickAction.toggleZoom:
+        cancelSmoothZoom();
+        if (mode.isScrollMode) {
+          if ((stripZoom - 1.0).abs() < 0.01) {
+            setStripZoom(2.0, focal: localPos);
+          } else {
+            resetStripView();
+          }
+        } else if (mode == ViewMode.originalSize) {
+          final fit = fitScale(ViewMode.autoFit);
+          if ((tr.scale - originalPixelScale).abs() < 0.01) {
+            setZoom(fit, focal: localPos);
+          } else {
+            applyFitForMode();
+          }
+        } else {
+          final fit = fitScale(mode);
+          if ((tr.scale - fit).abs() < 0.01) {
+            setZoom(originalPixelScale, focal: localPos);
+          } else {
+            applyFitForMode();
+          }
+        }
+      case ClickAction.toggleFullscreen:
+        unawaited(toggleFullscreen());
+      case ClickAction.maximize:
+        unawaited(toggleMaximize());
+      case ClickAction.togglePlay:
+        toggleAnimPlay();
+      case ClickAction.closeWindow:
+        unawaited(requestClose());
+    }
   }
 
   // ---------------------------------------------------------------------------

@@ -13,6 +13,7 @@ class MouseBindings {
     required this.ctrlWheel,
     required this.shiftWheel,
     required this.altWheel,
+    this.leftClick = ClickAction.none,
     this.panButton = DragButton.left,
     this.invertWheel = false,
   });
@@ -21,6 +22,7 @@ class MouseBindings {
   WheelAction ctrlWheel;
   WheelAction shiftWheel;
   WheelAction altWheel;
+  ClickAction leftClick;
   DragButton panButton;
   bool invertWheel;
 
@@ -29,6 +31,7 @@ class MouseBindings {
     ctrlWheel: ctrlWheel,
     shiftWheel: shiftWheel,
     altWheel: altWheel,
+    leftClick: leftClick,
     panButton: panButton,
     invertWheel: invertWheel,
   );
@@ -38,6 +41,7 @@ class MouseBindings {
     'ctrlWheel': ctrlWheel.name,
     'shiftWheel': shiftWheel.name,
     'altWheel': altWheel.name,
+    'leftClick': leftClick.name,
     'panButton': panButton.name,
     'invertWheel': invertWheel,
   };
@@ -54,6 +58,7 @@ class MouseBindings {
       base.shiftWheel,
     ),
     altWheel: enumFromName(WheelAction.values, j['altWheel'], base.altWheel),
+    leftClick: enumFromName(ClickAction.values, j['leftClick'], base.leftClick),
     panButton: enumFromName(DragButton.values, j['panButton'], base.panButton),
     invertWheel: j['invertWheel'] as bool? ?? base.invertWheel,
   );

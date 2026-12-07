@@ -305,8 +305,8 @@ class WindowFit {
   ///
   /// 若 [targetBounds] 已完全包含于 [currentBounds]（如缩小或窗口已贴满工作区），
   /// 直接返回 [currentBounds] 以避免动画期间触发系统窗口 resize；
-  /// 否则沿超出方向适度追加透明前瞻余量（钳位在 [workArea] 内），
-  /// 让连续滚轮放大在透明画布内 60/120fps 纯 GPU 丝滑完成。
+  /// 否则一次性预扩到完整 [workArea]，使整个连续缩放会话内 0 次二次 resize，
+  /// 彻底消除透明窗口反复重建表面引发的闪烁。
   static Rect computeExpandedZoomBounds({
     required Rect currentBounds,
     required Rect targetBounds,
@@ -321,31 +321,13 @@ class WindowFit {
         targetBounds.right <= currentBounds.right + eps &&
         targetBounds.bottom <= currentBounds.bottom + eps;
     if (fitsInside) return currentBounds;
+    if (workArea.isEmpty) return targetBounds;
 
-    final mult = math.max(1.0, lookaheadMultiplier);
-    final growL = math.max(0.0, currentBounds.left - targetBounds.left);
-    final growT = math.max(0.0, currentBounds.top - targetBounds.top);
-    final growR = math.max(0.0, targetBounds.right - currentBounds.right);
-    final growB = math.max(0.0, targetBounds.bottom - currentBounds.bottom);
-
-    final rawLeft = math.max(workArea.left, currentBounds.left - growL * mult);
-    final rawTop = math.max(workArea.top, currentBounds.top - growT * mult);
-    final rawRight = math.min(
-      workArea.right,
-      currentBounds.right + growR * mult,
-    );
-    final rawBottom = math.min(
-      workArea.bottom,
-      currentBounds.bottom + growB * mult,
-    );
-
-    final left = math.max(workArea.left, rawLeft.floorToDouble());
-    final top = math.max(workArea.top, rawTop.floorToDouble());
-    final right = math.min(workArea.right, rawRight.ceilToDouble());
-    final bottom = math.min(workArea.bottom, rawBottom.ceilToDouble());
-    final w = math.max(1.0, right - left).clamp(1.0, workArea.width);
-    final h = math.max(1.0, bottom - top).clamp(1.0, workArea.height);
-    return clampBoundsToWorkArea(Rect.fromLTWH(left, top, w, h), workArea);
+    final left = workArea.left.roundToDouble();
+    final top = workArea.top.roundToDouble();
+    final width = math.max(1.0, workArea.width.roundToDouble());
+    final height = math.max(1.0, workArea.height.roundToDouble());
+    return Rect.fromLTWH(left, top, width, height);
   }
 
   /// 计算滚动模式（漫画 / 长图）根据条带总尺寸贴合窗口后的目标矩形。

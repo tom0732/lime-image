@@ -15,6 +15,7 @@ import '../core/smooth_zoom.dart';
 import '../models/enums.dart';
 import '../services/image_service.dart';
 import '../state/viewer_state.dart';
+import 'context_menu.dart';
 
 class ComicView extends StatelessWidget {
   const ComicView({super.key, required this.state});
@@ -64,8 +65,12 @@ class _StripCanvasState extends State<_StripCanvas> {
   int _reported = -1;
   bool _pressingHand = false;
   bool _nativeWindowDragging = false;
+  bool _primaryDown = false;
+  bool _primaryMoved = false;
+  bool _primaryDownMenuWasOpen = false;
   _StripDragMode _dragMode = _StripDragMode.none;
   Offset _downLocal = Offset.zero;
+  Offset _primaryDownPos = Offset.zero;
   Size _lastSyncedStripSize = Size.zero;
   StreamSubscription<void>? _dragEndSub;
   Timer? _syncTimer;
@@ -85,6 +90,7 @@ class _StripCanvasState extends State<_StripCanvas> {
     _zoomTicker = Ticker(_tickZoom);
     s.stripWheelPan = _wheelPan;
     s.onStripSmoothZoom = _smoothZoom;
+    s.onStripWindowOriginShifted = _zoomEngine.shiftFocal;
     s.onCancelStripSmoothZoom = _stopSmoothZoom;
     _jumpTick = s.comicJumpTick;
     _fitTick = s.stripFitTick;
@@ -124,14 +130,10 @@ class _StripCanvasState extends State<_StripCanvas> {
     );
     if (!_zoomEngine.active) return;
     _stripZoomAnimating = true;
-    if (_pages.isNotEmpty && _baseWidth > 0 && target > s.stripZoom) {
+    if (_pages.isNotEmpty && _baseWidth > 0) {
       final totalW = _baseWidth * target;
       final totalH = (_pages.last.top + _pages.last.height) * target;
-      if (totalW > _lastSyncedStripSize.width + 1 ||
-          totalH > _lastSyncedStripSize.height + 1) {
-        _lastSyncedStripSize = Size(totalW, totalH);
-        s.syncStripContentSize(_lastSyncedStripSize);
-      }
+      s.prepareStripSmoothZoomWindow(Size(totalW, totalH));
     }
     if (!_zoomTicker.isActive) {
       _lastZoomTick = Duration.zero;
@@ -150,10 +152,16 @@ class _StripCanvasState extends State<_StripCanvas> {
       _zoomTicker.stop();
       _lastZoomTick = Duration.zero;
       _stripZoomSettleTimer?.cancel();
-      _stripZoomSettleTimer = Timer(const Duration(milliseconds: 140), () {
+      _stripZoomSettleTimer = Timer(const Duration(milliseconds: 500), () {
         if (!mounted) return;
         _stripZoomAnimating = false;
-        _syncStripBoundsIfNeeded();
+        if (_pages.isNotEmpty && _baseWidth > 0) {
+          final totalW = _baseWidth * s.stripZoom;
+          final totalH = (_pages.last.top + _pages.last.height) * s.stripZoom;
+          final finalSize = Size(totalW, totalH);
+          _lastSyncedStripSize = finalSize;
+          s.settleStripSmoothZoomWindow(finalSize);
+        }
       });
     }
   }
@@ -199,6 +207,9 @@ class _StripCanvasState extends State<_StripCanvas> {
     }
     if (s.stripWheelPan == _wheelPan) s.stripWheelPan = null;
     if (s.onStripSmoothZoom == _smoothZoom) s.onStripSmoothZoom = null;
+    if (s.onStripWindowOriginShifted == _zoomEngine.shiftFocal) {
+      s.onStripWindowOriginShifted = null;
+    }
     if (s.onCancelStripSmoothZoom == _stopSmoothZoom) {
       s.onCancelStripSmoothZoom = null;
     }
@@ -568,8 +579,16 @@ class _StripCanvasState extends State<_StripCanvas> {
                   final panBtn = s.settings.mouseFor(s.mode).panButton;
                   final isPrimary = (e.buttons & kPrimaryMouseButton) != 0;
                   final isPanBtn = (e.buttons & _panMask) != 0;
-                  if (!isPrimary && !isPanBtn) return;
                   final altPressed = HardwareKeyboard.instance.isAltPressed;
+                  if (isPrimary && !altPressed) {
+                    _primaryDown = true;
+                    _primaryMoved = false;
+                    _primaryDownMenuWasOpen = ContextMenuRegion.menuOpen;
+                    _primaryDownPos = e.localPosition;
+                  } else {
+                    _primaryDown = false;
+                  }
+                  if (!isPrimary && !isPanBtn) return;
                   final canPan = _canPanStripInside(size);
                   final canMoveWindow = !s.isFullscreen && !s.isMaximized;
                   final wantMoveWindow =
@@ -590,9 +609,22 @@ class _StripCanvasState extends State<_StripCanvas> {
                   }
                 },
                 onPointerMove: (e) {
+                  if (_primaryDown &&
+                      (e.localPosition - _primaryDownPos).distance >= 4.0) {
+                    _primaryMoved = true;
+                  }
                   if (_dragMode == _StripDragMode.moveWindow) {
                     if (_nativeWindowDragging) return;
                     if ((e.localPosition - _downLocal).distance < 2.0) return;
+                    _primaryMoved = true;
+                    if (s.zoomSessionActive &&
+                        _pages.isNotEmpty &&
+                        _baseWidth > 0) {
+                      final totalW = _baseWidth * s.stripZoom;
+                      final totalH =
+                          (_pages.last.top + _pages.last.height) * s.stripZoom;
+                      s.settleStripSmoothZoomWindow(Size(totalW, totalH));
+                    }
                     _nativeWindowDragging = true;
                     unawaited(_startDesktopWindowDrag());
                     return;
@@ -601,12 +633,29 @@ class _StripCanvasState extends State<_StripCanvas> {
                     s.panStripBy(e.localDelta);
                   }
                 },
-                onPointerUp: (_) {
+                onPointerUp: (e) {
+                  final isPrimaryClick =
+                      _primaryDown &&
+                      !_primaryMoved &&
+                      !_nativeWindowDragging &&
+                      !_primaryDownMenuWasOpen &&
+                      (e.localPosition - _primaryDownPos).distance < 4.0;
+                  _primaryDown = false;
+                  _primaryMoved = false;
+                  _primaryDownMenuWasOpen = false;
                   _dragMode = _StripDragMode.none;
                   _nativeWindowDragging = false;
                   if (_pressingHand) _setPressingHand(false);
+                  if (isPrimaryClick &&
+                      s.settings.mouseFor(s.mode).leftClick !=
+                          ClickAction.none) {
+                    s.handleLeftClick(e.localPosition, size);
+                  }
                 },
                 onPointerCancel: (_) {
+                  _primaryDown = false;
+                  _primaryMoved = false;
+                  _primaryDownMenuWasOpen = false;
                   if (_nativeWindowDragging) return;
                   _dragMode = _StripDragMode.none;
                   if (_pressingHand) _setPressingHand(false);
@@ -730,7 +779,14 @@ class _PageImageState extends State<_PageImage> {
     return RawImage(
       image: image.frameAt(frame).image,
       fit: BoxFit.fill,
-      filterQuality: s.interacting ? FilterQuality.low : FilterQuality.medium,
+      filterQuality: _quality(),
     );
   }
+
+  FilterQuality _quality() => switch (s.settings.interpolation) {
+    Interpolation.none => FilterQuality.none,
+    Interpolation.low => FilterQuality.low,
+    Interpolation.medium || Interpolation.auto => FilterQuality.medium,
+    Interpolation.high => FilterQuality.high,
+  };
 }

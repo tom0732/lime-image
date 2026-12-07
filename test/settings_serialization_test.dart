@@ -195,6 +195,7 @@ void main() {
         ctrlWheel: WheelAction.scrollVertical,
         shiftWheel: WheelAction.scrollHorizontal,
         altWheel: WheelAction.switchImage,
+        leftClick: ClickAction.leftRightPage,
         panButton: DragButton.middle,
         invertWheel: true,
       );
@@ -210,6 +211,20 @@ void main() {
 
       final restored = Settings.fromJson(encoded);
       expect(restored.toJson(), equals(encoded));
+      expect(
+        restored.mouseFor(ViewMode.autoFit).leftClick,
+        ClickAction.leftRightPage,
+      );
+      expect(
+        restored.mouseFor(ViewMode.autoFit).clone().leftClick,
+        ClickAction.leftRightPage,
+      );
+      // 兼容旧版未包含 leftClick 键的配置：回退为 ClickAction.none
+      final legacy = MouseBindings.fromJson(
+        {'wheel': 'zoom'},
+        MouseBindings.defaultsFor(ViewMode.comic),
+      );
+      expect(legacy.leftClick, ClickAction.none);
     });
 
     test('ConvertPreset 全部字段往返无静默丢失', () {

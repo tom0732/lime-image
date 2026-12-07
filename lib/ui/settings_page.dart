@@ -649,6 +649,13 @@ class _SettingsPageState extends State<SettingsPage> {
           (b) => b.altWheel,
           (b, v) => b.altWheel = v,
         ),
+        _dropdown<ClickAction>(
+          lt("左键单击"),
+          cfg.mouseFor(m).leftClick,
+          ClickAction.values,
+          (v) => v.label,
+          (v) => _set(() => cfg.mouseFor(m).leftClick = v),
+        ),
         _dropdown<DragButton>(
           lt("拖动图片使用"),
           cfg.mouseFor(m).panButton,

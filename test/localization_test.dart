@@ -128,6 +128,7 @@ void main() {
       for (final v in ViewMode.values) v.label,
       for (final v in SortField.values) v.label,
       for (final v in WheelAction.values) v.label,
+      for (final v in ClickAction.values) v.label,
       for (final v in DragButton.values) v.label,
       for (final v in TransitionType.values) v.label,
       for (final v in BackgroundStyle.values) v.label,

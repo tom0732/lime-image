@@ -109,7 +109,7 @@ void main() {
       expect(expanded, current);
     });
 
-    test('pre-expands with lookahead and clamps inside workArea', () {
+    test('pre-expands once to full workArea and clamps inside workArea', () {
       const current = Rect.fromLTWH(560, 220, 800, 600);
       const target = Rect.fromLTWH(460, 145, 1000, 750);
       final expanded = WindowFit.computeExpandedZoomBounds(
@@ -117,6 +117,7 @@ void main() {
         targetBounds: target,
         workArea: workArea,
       );
+      expect(expanded, workArea);
       expect(expanded.left, lessThan(target.left));
       expect(expanded.top, lessThan(target.top));
       expect(expanded.right, greaterThan(target.right));
@@ -125,6 +126,17 @@ void main() {
       expect(expanded.top, greaterThanOrEqualTo(workArea.top));
       expect(expanded.right, lessThanOrEqualTo(workArea.right));
       expect(expanded.bottom, lessThanOrEqualTo(workArea.bottom));
+
+      // 扩到 workArea 后，后续更大目标不再触发二次扩窗
+      const bigger = Rect.fromLTWH(100, 50, 1600, 900);
+      expect(
+        WindowFit.computeExpandedZoomBounds(
+          currentBounds: expanded,
+          targetBounds: bigger,
+          workArea: workArea,
+        ),
+        expanded,
+      );
     });
   });
 }

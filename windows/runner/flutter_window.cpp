@@ -260,7 +260,8 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   }
 
   // 主看图窗口彻底接管非客户区计算，绕过 window_manager 的 8px 边框内缩，
-  // 实现真正的 0px 纯图片窗口，同时在最大化时精准贴齐工作区。
+  // 实现真正的 0px 纯图片窗口，同时在最大化时精准贴齐工作区；
+  // 尺寸变化时通过 WVR_VALIDRECTS 原位钉住交集像素，避免旧帧跳往新左上角闪烁。
   if (launch_plan_.role == lime_bootstrap::AppRole::kViewer &&
       message == WM_NCCALCSIZE && wparam == TRUE) {
     auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
@@ -272,6 +273,20 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       mi.cbSize = sizeof(mi);
       if (monitor && ::GetMonitorInfoW(monitor, &mi)) {
         params->rgrc[0] = mi.rcWork;
+      }
+      return 0;
+    }
+    const RECT new_rect = params->rgrc[0];
+    const RECT old_rect = params->rgrc[1];
+    const bool size_changed =
+        (new_rect.right - new_rect.left) != (old_rect.right - old_rect.left) ||
+        (new_rect.bottom - new_rect.top) != (old_rect.bottom - old_rect.top);
+    if (size_changed) {
+      RECT overlap{};
+      if (::IntersectRect(&overlap, &params->rgrc[0], &params->rgrc[2])) {
+        params->rgrc[1] = overlap;
+        params->rgrc[2] = overlap;
+        return WVR_VALIDRECTS;
       }
     }
     return 0;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -15,6 +16,7 @@ import 'package:limeimage/services/image_service.dart';
 import 'package:limeimage/services/settings_service.dart';
 import 'package:limeimage/state/viewer_state.dart';
 import 'package:limeimage/ui/app.dart';
+import 'package:limeimage/ui/comic_view.dart';
 import 'package:limeimage/ui/image_canvas.dart';
 import 'package:limeimage/ui/theme.dart';
 import 'package:limeimage/ui/title_bar.dart';
@@ -46,6 +48,10 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
 class _Marks extends Fake implements MarksService {}
 
 class _FakeImages extends Fake implements ImageService {
+  _FakeImages([this.pages = const {}]);
+
+  final Map<String, DecodedImage> pages;
+
   @override
   final Set<String> keepAlive = {};
 
@@ -54,6 +60,16 @@ class _FakeImages extends Fake implements ImageService {
 
   @override
   void pin(String path) {}
+
+  @override
+  DecodedImage? cached(String path, {int? minWidth}) => pages[path];
+
+  @override
+  Future<DecodedImage> load(String path, {required int targetWidth}) async =>
+      pages[path]!;
+
+  @override
+  Future<void> prefetch(Iterable<String> paths, int targetWidth) async {}
 }
 
 DecodedImage _makeDecoded(int width, int height) {
@@ -579,13 +595,215 @@ void main() {
         frames++;
       }
       expect(state.tr.scale, closeTo(1 / 1.15, 1e-6));
-      // 刚收敛尚未过 140ms 防抖时窗口暂未缩回
+      // 刚收敛且未满 500ms 防抖时窗口保持不动，避免连续微调一闪一闪
       expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
-      // 140ms 防抖到期后静默收口贴紧缩小后的图片
-      await tester.pump(const Duration(milliseconds: 160));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(state.windowBounds, const Rect.fromLTWH(560, 220, 800, 600));
+      // 500ms 防抖到期后一次静默收口贴紧缩小后的图片
+      await tester.pump(const Duration(milliseconds: 320));
       expect(state.windowBounds!.width, lessThan(800));
       expect(state.windowBounds!.height, lessThan(600));
       expect(state.zoomSessionActive, isFalse);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
+
+  testWidgets(
+    'syncViewportBeforeBuild compensates window origin in the same build frame',
+    (tester) async {
+      const wmChannel = MethodChannel('window_manager');
+      final pendingBounds = <Completer<void>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(wmChannel, (call) {
+            if (call.method == 'setBounds' ||
+                call.method == 'setSize' ||
+                call.method == 'setPosition') {
+              final c = Completer<void>();
+              pendingBounds.add(c);
+              return c.future;
+            }
+            if (call.method == 'getBounds') {
+              return <String, double>{
+                'x': 560,
+                'y': 220,
+                'width': 800,
+                'height': 600,
+              };
+            }
+            return null;
+          });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(wmChannel, null);
+      });
+
+      final settingsService = _TestSettingsService();
+      final img = _makeDecoded(800, 600);
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: FolderService(settingsService.settings),
+              images: _FakeImages(),
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.originalSize
+            ..image = img
+            ..viewport = const Size(800, 600);
+      state.tr
+        ..scale = 1.0
+        ..offset = Offset.zero;
+      state.setWindowMetricsForTest(
+        workArea: const Rect.fromLTWH(0, 0, 1920, 1040),
+        windowBounds: const Rect.fromLTWH(560, 220, 800, 600),
+      );
+      addTearDown(() {
+        for (final c in pendingBounds) {
+          if (!c.isCompleted) c.complete();
+        }
+        state.dispose();
+        settingsService.dispose();
+        img.dispose();
+      });
+
+      final shifted = <Offset>[];
+      state.onWindowOriginShifted = shifted.add;
+
+      // 触发放大预扩：一次性扩到 workArea (0, 0, 1920, 1040)
+      state.prepareSmoothZoomWindow(const Offset(400, 300), 1.3);
+      expect(state.windowBounds, const Rect.fromLTWH(0, 0, 1920, 1040));
+      expect(pendingBounds.length, 1);
+
+      // 模拟 Windows SetWindowPos 同步到达 LayoutBuilder，早于 setBounds 返回：
+      // 必须在该帧内立即把 tr.offset 与 focal 补偿 (+560, +220)，不闪偏 1 帧。
+      state.syncViewportBeforeBuild(const Size(1920, 1040), 1.0);
+      expect(state.tr.offset, const Offset(560, 220));
+      expect(shifted, [const Offset(560, 220)]);
+
+      // setBounds 异步返回后不得重复累加 originDelta
+      pendingBounds.single.complete();
+      await tester.pump();
+      expect(state.tr.offset, const Offset(560, 220));
+      expect(shifted, [const Offset(560, 220)]);
+    },
+  );
+
+  testWidgets(
+    'left-click action works across ImageCanvas and LongStripView without drag/double-tap conflict',
+    (tester) async {
+      final settingsService = _TestSettingsService();
+      settingsService.settings.doubleClickAction = DoubleClickAction.toggleZoom;
+      settingsService.settings.mouseFor(ViewMode.autoFit).leftClick =
+          ClickAction.leftRightPage;
+      settingsService.settings.mouseFor(ViewMode.longStrip).leftClick =
+          ClickAction.nextImage;
+
+      final imgA = _makeDecoded(800, 600);
+      final imgB = _makeDecoded(800, 600);
+      final imgC = _makeDecoded(800, 600);
+      final folder = FolderService(settingsService.settings)
+        ..entries = [
+          FileEntry('a.png'),
+          FileEntry('b.png'),
+          FileEntry('c.png'),
+        ]
+        ..index = 1;
+      final images = _FakeImages({'a.png': imgA, 'b.png': imgB, 'c.png': imgC});
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: folder,
+              images: images,
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.autoFit
+            ..image = imgB
+            ..viewport = const Size(800, 600);
+      state.applyFitForMode(allowWindowResize: false);
+      addTearDown(() {
+        state.dispose();
+        folder.dispose();
+        settingsService.dispose();
+        imgA.dispose();
+        imgB.dispose();
+        imgC.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: ImageCanvas(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 1. 点击右半边 -> 下一张（index 1 -> 2）
+      final rightTap = await tester.startGesture(
+        const Offset(600, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await rightTap.up();
+      await tester.pump();
+      expect(folder.index, 2);
+
+      // 2. 点击左半边 -> 上一张（index 2 -> 1）
+      final leftTap = await tester.startGesture(
+        const Offset(200, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await leftTap.up();
+      await tester.pump();
+      expect(folder.index, 1);
+
+      // 3. 拖动超过 4px 不得误触发单击翻页
+      final drag = await tester.startGesture(
+        const Offset(600, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await drag.moveBy(const Offset(18, 0));
+      await drag.up();
+      await tester.pump();
+      expect(folder.index, 1);
+
+      // 4. 快速连点右侧两次（处于双击窗口内）：仅翻页，不误触双击缩放
+      final scaleBefore = state.tr.scale;
+      for (var i = 0; i < 2; i++) {
+        final fastTap = await tester.startGesture(
+          const Offset(600, 300),
+          kind: PointerDeviceKind.mouse,
+        );
+        await fastTap.up();
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(state.tr.scale, closeTo(scaleBefore, 1e-6));
+
+      // 5. 切到长图滚动模式：左键单击同样生效（nextImage）
+      folder.index = 0;
+      state
+        ..mode = ViewMode.longStrip
+        ..image = imgA;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: 800,
+            height: 600,
+            child: LongStripView(state: state),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final stripTap = await tester.startGesture(
+        const Offset(300, 250),
+        kind: PointerDeviceKind.mouse,
+      );
+      await stripTap.up();
+      await tester.pumpAndSettle();
+      expect(folder.index, 1);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 500));

@@ -15,6 +15,7 @@ import '../core/utils.dart';
 import '../models/enums.dart';
 import '../services/image_service.dart';
 import '../state/viewer_state.dart';
+import 'context_menu.dart';
 
 /// 图片绘制：一次 drawImageRect，变换全靠 canvas，缩放平移不触发重新光栅化
 class ImagePainter extends CustomPainter {
@@ -204,8 +205,12 @@ class _ImageCanvasState extends State<ImageCanvas>
 
   bool _pressingHand = false;
   bool _nativeWindowDragging = false;
+  bool _primaryDown = false;
+  bool _primaryMoved = false;
+  bool _primaryDownMenuWasOpen = false;
   _DragMode _dragMode = _DragMode.none;
   Offset _downLocal = Offset.zero;
+  Offset _primaryDownPos = Offset.zero;
   Offset _lastPointer = Offset.zero;
   StreamSubscription<void>? _dragEndSub;
 
@@ -457,14 +462,22 @@ class _ImageCanvasState extends State<ImageCanvas>
   void _onDown(PointerDownEvent e) {
     _stopInertia();
     _stopWheelPan();
-    _stopSmoothZoom(settle: true);
+    _stopSmoothZoom(settle: false);
     final panBtn = s.settings.mouseFor(s.mode).panButton;
     final panMask = _buttonMask(panBtn);
     final isPrimary = (e.buttons & kPrimaryMouseButton) != 0;
     final isPanBtn = (e.buttons & panMask) != 0;
+    final altPressed = HardwareKeyboard.instance.isAltPressed;
+    if (isPrimary && !altPressed) {
+      _primaryDown = true;
+      _primaryMoved = false;
+      _primaryDownMenuWasOpen = ContextMenuRegion.menuOpen;
+      _primaryDownPos = e.localPosition;
+    } else {
+      _primaryDown = false;
+    }
     if (!isPrimary && !isPanBtn) return;
 
-    final altPressed = HardwareKeyboard.instance.isAltPressed;
     final canMoveWindow = !s.isFullscreen && !s.isMaximized;
     final wantMoveWindow =
         isPrimary &&
@@ -490,9 +503,14 @@ class _ImageCanvasState extends State<ImageCanvas>
   }
 
   void _onMove(PointerMoveEvent e) {
+    if (_primaryDown && (e.localPosition - _primaryDownPos).distance >= 4.0) {
+      _primaryMoved = true;
+    }
     if (_dragMode == _DragMode.moveWindow) {
       if (_nativeWindowDragging) return;
       if ((e.localPosition - _downLocal).distance < 2.0) return;
+      _primaryMoved = true;
+      if (s.zoomSessionActive) s.settleSmoothZoomNow();
       _nativeWindowDragging = true;
       unawaited(_startDesktopWindowDrag());
       return;
@@ -527,20 +545,43 @@ class _ImageCanvasState extends State<ImageCanvas>
 
   void _onUp(PointerUpEvent e) {
     final mode = _dragMode;
+    final wasNativeDrag = _nativeWindowDragging;
+    final isPrimaryClick =
+        _primaryDown &&
+        !_primaryMoved &&
+        !wasNativeDrag &&
+        !_primaryDownMenuWasOpen &&
+        (e.localPosition - _primaryDownPos).distance < 4.0;
+    _primaryDown = false;
+    _primaryMoved = false;
+    _primaryDownMenuWasOpen = false;
     _dragMode = _DragMode.none;
     _nativeWindowDragging = false;
     if (_pressingHand) _setPressingHand(false);
     if (mode == _DragMode.panImage) {
       final v = _tracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
       _tracker = null;
-      _startInertia(v);
+      if (!isPrimaryClick) _startInertia(v);
     } else {
       _tracker = null;
+    }
+    if (isPrimaryClick &&
+        s.settings.mouseFor(s.mode).leftClick != ClickAction.none) {
+      final box = context.findRenderObject() as RenderBox?;
+      final canvasSize = box?.size ?? s.viewport;
+      s.handleLeftClick(e.localPosition, canvasSize);
+      return;
+    }
+    if (s.zoomSessionActive) {
+      s.scheduleSmoothZoomSettle();
     }
   }
 
   void _onCancel(PointerCancelEvent e) {
     _tracker = null;
+    _primaryDown = false;
+    _primaryMoved = false;
+    _primaryDownMenuWasOpen = false;
     if (_nativeWindowDragging) {
       return;
     }
@@ -708,8 +749,8 @@ class _ImageCanvasState extends State<ImageCanvas>
       case Interpolation.high:
         return FilterQuality.high;
       case Interpolation.auto:
-        if (s.interacting) return FilterQuality.low;
-        // 放大超过物理 1:1 时用 low（避免 medium 的模糊 + 开销）
+        // 缩小与 1:1 附近保持带 mipmap 的 medium，消除交互中降级 low 的闪烁；
+        // 放大超过物理 1:1 时用 low（避免 medium 的模糊 + 开销）。
         return s.tr.scale > s.originalPixelScale * 1.05
             ? FilterQuality.low
             : FilterQuality.medium;
@@ -717,6 +758,7 @@ class _ImageCanvasState extends State<ImageCanvas>
   }
 
   void _doubleTap(Offset pos) {
+    if (s.settings.mouseFor(s.mode).leftClick != ClickAction.none) return;
     switch (s.settings.doubleClickAction) {
       case DoubleClickAction.toggleFullscreen:
         s.toggleFullscreen();

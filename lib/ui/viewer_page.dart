@@ -516,6 +516,7 @@ class _ViewerPageState extends State<ViewerPage>
           builder: (context, constraints) {
             final size = Size(constraints.maxWidth, constraints.maxHeight);
             final dpr = MediaQuery.of(context).devicePixelRatio;
+            s.syncViewportBeforeBuild(size, dpr);
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (mounted) s.setViewport(size, dpr);
             });
