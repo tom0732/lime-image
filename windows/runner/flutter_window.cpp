@@ -108,8 +108,9 @@ bool IsPrimaryMouseButtonDown() {
 }
 
 bool IsPrimaryMouseUpMessage(UINT message) {
-  return message ==
-         (::GetSystemMetrics(SM_SWAPBUTTON) ? WM_RBUTTONUP : WM_LBUTTONUP);
+  const UINT target =
+      ::GetSystemMetrics(SM_SWAPBUTTON) ? WM_RBUTTONUP : WM_LBUTTONUP;
+  return message == target;
 }
 
 bool ReadEncodableDouble(const flutter::EncodableMap& map, const char* key,
