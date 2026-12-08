@@ -50,6 +50,18 @@ class ImageTransform {
   }
 }
 
+class _ClickFlipAnchor {
+  const _ClickFlipAnchor({
+    required this.screenPos,
+    required this.side,
+    required this.epoch,
+  });
+
+  final Offset screenPos;
+  final ClickPageSide side;
+  final int epoch;
+}
+
 class ViewerState extends ChangeNotifier {
   ViewerState({
     required this.settingsService,
@@ -129,6 +141,15 @@ class ViewerState extends ChangeNotifier {
   bool _needsWindowFitOnMetrics = false;
   bool _zoomSessionActive = false;
   Timer? _zoomSettleTimer;
+
+  // —— 单击翻页防脱靶（方案 A 窗口接鼠标 / 方案 C 光标吸附） ——
+  Offset? _clickFlipHomeCenter;
+  Offset? _lastClickFlipScreenPos;
+  bool? _lastClickFlipGoPrev;
+  Offset? _pendingCursorSnapLocal;
+  Rect? _pendingCursorSnapBounds;
+  int _pendingCursorSnapEpoch = 0;
+  int _clickFlipEpoch = 0;
 
   bool get overlayModalOpen => _settingsModalOpen || showGrid;
   Rect? get workArea => _workArea;
@@ -271,7 +292,10 @@ class ViewerState extends ChangeNotifier {
     return (vw * 1.25).round().clamp(256, settings.maxDecodeDimension);
   }
 
-  Future<void> reload({bool keepTransform = false}) async {
+  Future<void> reload({
+    bool keepTransform = false,
+    _ClickFlipAnchor? clickFlipAnchor,
+  }) async {
     final path = folder.currentPath;
     if (path == null) {
       image = null;
@@ -315,7 +339,9 @@ class ViewerState extends ChangeNotifier {
       }
 
       _setupAnimation();
-      if (!keepTransform) applyFitForMode();
+      if (!keepTransform) {
+        applyFitForMode(clickFlipAnchor: clickFlipAnchor);
+      }
       if (settings.rememberLastFolder) {
         settingsService.update((s) => s.lastImagePath = path, notify: false);
       }
@@ -560,14 +586,36 @@ class ViewerState extends ChangeNotifier {
     return s.clamp(effMin, effMax);
   }
 
-  void applyFitForMode({bool allowWindowResize = true}) {
+  void applyFitForMode({
+    bool allowWindowResize = true,
+    _ClickFlipAnchor? clickFlipAnchor,
+  }) {
     if (image == null) return;
     cancelSmoothZoom();
     if (allowWindowResize && _canAutoFitWindow && !mode.isScrollMode) {
+      final anchorMode = settings.clickPageAnchor;
+      final validAnchor =
+          clickFlipAnchor != null &&
+              anchorMode != ClickPageAnchor.none &&
+              clickFlipAnchor.epoch == _clickFlipEpoch
+          ? clickFlipAnchor
+          : null;
+      final prevBounds = _windowBounds!;
+      final visualPrevBounds = _appliedWindowBounds ?? prevBounds;
+      final referenceBounds =
+          validAnchor != null &&
+              anchorMode == ClickPageAnchor.windowFollowCursor &&
+              _clickFlipHomeCenter != null
+          ? Rect.fromCenter(
+              center: _clickFlipHomeCenter!,
+              width: prevBounds.width,
+              height: prevBounds.height,
+            )
+          : prevBounds;
       final plan = WindowFit.computeForMode(
         mode: mode,
         contentSize: contentSize,
-        currentBounds: _windowBounds!,
+        currentBounds: referenceBounds,
         workArea: _workArea!,
         devicePixelRatio: devicePixelRatio,
         minZoom: settings.minZoom,
@@ -579,6 +627,38 @@ class ViewerState extends ChangeNotifier {
         lockedAnchor: mode == ViewMode.focusLock ? _lockedAnchor : null,
         centerSmallImages: settings.centerSmallImages,
       );
+      final topHoverGuard = settings.titleBarAutoHide
+          ? settings.titleBarHeight + 14.0
+          : 0.0;
+      var targetBounds = plan.windowBounds;
+      Offset? cursorSnapLocal;
+      if (validAnchor != null) {
+        switch (anchorMode) {
+          case ClickPageAnchor.none:
+            break;
+          case ClickPageAnchor.windowFollowCursor:
+            targetBounds = WindowFit.anchorBoundsToCursor(
+              desiredBounds: plan.windowBounds,
+              workArea: _workArea!,
+              cursorScreenPos: validAnchor.screenPos,
+              side: validAnchor.side,
+              topReserved: _topChromeHeight,
+              bottomReserved: _bottomChromeHeight,
+              topHoverGuard: topHoverGuard,
+            );
+          case ClickPageAnchor.cursorFollowWindow:
+            if (!_boundsNearEqual(visualPrevBounds, targetBounds)) {
+              cursorSnapLocal = WindowFit.computeCursorSnapTarget(
+                targetBounds: targetBounds,
+                cursorScreenPos: validAnchor.screenPos,
+                side: validAnchor.side,
+                topReserved: _topChromeHeight,
+                bottomReserved: _bottomChromeHeight,
+                topHoverGuard: topHoverGuard,
+              );
+            }
+        }
+      }
       tr.scale = plan.scale;
       tr.offset = plan.offset;
       if (mode == ViewMode.focusLock) {
@@ -587,7 +667,11 @@ class ViewerState extends ChangeNotifier {
       } else if (mode == ViewMode.centerLock) {
         _lockedScale = plan.scale;
       }
-      _scheduleWindowBounds(plan.windowBounds);
+      _scheduleWindowBounds(
+        targetBounds,
+        cursorSnapLocal: cursorSnapLocal,
+        cursorSnapEpoch: validAnchor?.epoch,
+      );
       _bump();
       notifyListeners();
       return;
@@ -708,6 +792,7 @@ class ViewerState extends ChangeNotifier {
 
   /// 准备平滑缩放会话：小窗贴图模式下按需一次预扩透明窗口至工作区，避免缩放帧中反复 resize。
   void prepareSmoothZoomWindow(Offset focal, double targetScale) {
+    _resetClickFlipSession();
     _zoomSettleTimer?.cancel();
     _zoomSettleTimer = null;
     if (!_canAutoFitWindow || mode.isScrollMode) return;
@@ -987,6 +1072,7 @@ class ViewerState extends ChangeNotifier {
   }
 
   void setZoom(double scale, {Offset? focal}) {
+    _resetClickFlipSession();
     final f = focal ?? viewport.center(Offset.zero);
     zoomAt(f, scale / tr.scale);
   }
@@ -1136,6 +1222,7 @@ class ViewerState extends ChangeNotifier {
   void _syncOverlayWindowSize() {
     if (closing || isFullscreen || isMaximized) return;
     if (overlayModalOpen) {
+      _resetClickFlipSession();
       if (_overlayExpanded) return;
       final cur = _windowBounds;
       final area = _workArea;
@@ -1226,12 +1313,14 @@ class ViewerState extends ChangeNotifier {
   /// 窗口被用户手动移动或缩放时刷新缓存的边界与显示器工作区。
   Future<void> onWindowBoundsChanged() async {
     if (_isProgrammaticResizeActive) return;
+    _resetClickFlipSession();
     await refreshWindowMetrics();
     await persistBounds();
   }
 
   void syncMaximized(bool maximized) {
     if (isMaximized == maximized) return;
+    _resetClickFlipSession();
     isMaximized = maximized;
     if (!maximized) {
       unawaited(refreshWindowMetrics());
@@ -1313,9 +1402,18 @@ class ViewerState extends ChangeNotifier {
     Rect target, {
     bool compensateZoomOrigin = false,
     bool stripOrigin = false,
+    Offset? cursorSnapLocal,
+    int? cursorSnapEpoch,
   }) {
     final prev = _windowBounds;
     if (_boundsNearEqual(prev, target)) {
+      if (cursorSnapLocal != null &&
+          cursorSnapEpoch != null &&
+          _applyingWindowBounds) {
+        _pendingCursorSnapLocal = cursorSnapLocal;
+        _pendingCursorSnapBounds = target;
+        _pendingCursorSnapEpoch = cursorSnapEpoch;
+      }
       return;
     }
     if (!compensateZoomOrigin) {
@@ -1327,6 +1425,9 @@ class ViewerState extends ChangeNotifier {
     _pendingBoundsCompensateOrigin = compensateZoomOrigin;
     _pendingBoundsStripOrigin = stripOrigin;
     _pendingBoundsZoomEpoch = _zoomSessionEpoch;
+    _pendingCursorSnapLocal = cursorSnapLocal;
+    _pendingCursorSnapBounds = cursorSnapLocal != null ? target : null;
+    _pendingCursorSnapEpoch = cursorSnapEpoch ?? 0;
     _programmaticResizeUntil = DateTime.now().add(
       const Duration(milliseconds: 450),
     );
@@ -1367,6 +1468,8 @@ class ViewerState extends ChangeNotifier {
           await windowManager.setBounds(target);
         } catch (_) {
           _clearPendingOriginShift();
+          _pendingCursorSnapLocal = null;
+          _pendingCursorSnapBounds = null;
           _appliedWindowBounds = target;
           if (compensate &&
               !stripOrigin &&
@@ -1394,6 +1497,23 @@ class ViewerState extends ChangeNotifier {
         } else {
           _appliedWindowBounds = target;
         }
+        if (_pendingWindowBounds == null && !closing) {
+          final snapLocal = _pendingCursorSnapLocal;
+          final snapBounds = _pendingCursorSnapBounds;
+          final snapEpoch = _pendingCursorSnapEpoch;
+          _pendingCursorSnapLocal = null;
+          _pendingCursorSnapBounds = null;
+          if (snapLocal != null &&
+              snapBounds != null &&
+              snapEpoch == _clickFlipEpoch &&
+              !overlayModalOpen &&
+              settings.clickPageAnchor == ClickPageAnchor.cursorFollowWindow) {
+            final moved = await PlatformOps.moveCursorToWindowLocal(snapLocal);
+            if (moved && snapEpoch == _clickFlipEpoch) {
+              _lastClickFlipScreenPos = snapBounds.topLeft + snapLocal;
+            }
+          }
+        }
       }
     } finally {
       _applyingWindowBounds = false;
@@ -1415,6 +1535,7 @@ class ViewerState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   Future<void> setMode(ViewMode m, {bool toast = true}) async {
     if (mode == m) return;
+    _resetClickFlipSession();
     final wasDouble = mode == ViewMode.doublePage;
     // 锁定模式从当前画面开始锁定，而不是重新适配后才锁定。
     // 滚动模式里 tr.scale 没有意义，用 stripZoom 换算。
@@ -1512,21 +1633,26 @@ class ViewerState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // 导航
   // ---------------------------------------------------------------------------
-  Future<void> navigate(int delta) async {
+  Future<void> navigate(
+    int delta, {
+    _ClickFlipAnchor? clickFlipAnchor,
+  }) async {
     if (folder.isEmpty) return;
+    if (clickFlipAnchor == null) _resetClickFlipSession();
     _navDirection = delta < 0 ? -1 : 1;
     final step = mode == ViewMode.doublePage ? delta * 2 : delta;
     if (!folder.step(step)) return;
     clearToast();
     // 锁定模式不是“原封不动”，而是重新应用锁定的缩放率 + 锚点，
     // 同分辨率结果完全一致，不同分辨率也不会飞到画面外。
-    await reload();
+    await reload(clickFlipAnchor: clickFlipAnchor);
     if (mode == ViewMode.comic) _scrollToCurrentInComic();
     if (mode == ViewMode.longStrip) _resetStripScroll();
   }
 
   Future<void> navigateSingle(int delta) async {
     if (folder.isEmpty) return;
+    _resetClickFlipSession();
     _navDirection = delta < 0 ? -1 : 1;
     if (!folder.step(delta)) return;
     clearToast();
@@ -1537,6 +1663,7 @@ class ViewerState extends ChangeNotifier {
 
   Future<void> goToIndex(int i) async {
     final prev = folder.index;
+    _resetClickFlipSession();
     if (!folder.goTo(i)) return;
     _navDirection = folder.index < prev ? -1 : 1;
     clearToast();
@@ -1714,6 +1841,7 @@ class ViewerState extends ChangeNotifier {
   /// 系统侧全屏状态发生变化（窗口事件）时同步
   void syncFullscreen(bool on) {
     if (isFullscreen == on) return;
+    _resetClickFlipSession();
     isFullscreen = on;
     if (!on) {
       unawaited(PlatformOps.applyTransparentViewerStyle());
@@ -1765,6 +1893,7 @@ class ViewerState extends ChangeNotifier {
 
   Future<void> fitWindowToImage() async {
     if (image == null) return;
+    _resetClickFlipSession();
     await refreshWindowMetrics();
     if (!isFullscreen && !isMaximized) {
       applyFitForMode(allowWindowResize: true);
@@ -2158,6 +2287,59 @@ class ViewerState extends ChangeNotifier {
     panStripBy(delta);
   }
 
+  Offset? _canvasLocalToScreen(Offset localPos) {
+    final bounds = _appliedWindowBounds ?? _windowBounds;
+    if (bounds == null) return null;
+    return bounds.topLeft + Offset(localPos.dx, localPos.dy + _topChromeHeight);
+  }
+
+  void _resetClickFlipSession({bool keepHomeCenter = false}) {
+    _clickFlipEpoch++;
+    if (!keepHomeCenter) _clickFlipHomeCenter = null;
+    _lastClickFlipScreenPos = null;
+    _lastClickFlipGoPrev = null;
+    _pendingCursorSnapLocal = null;
+    _pendingCursorSnapBounds = null;
+  }
+
+  _ClickFlipAnchor? _beginClickFlip({
+    required Offset? screenPos,
+    required ClickPageSide side,
+    required bool? goPrev,
+  }) {
+    if (settings.clickPageAnchor == ClickPageAnchor.none ||
+        screenPos == null ||
+        !_canAutoFitWindow ||
+        mode.isScrollMode) {
+      _resetClickFlipSession();
+      return null;
+    }
+    _clickFlipHomeCenter ??= (_appliedWindowBounds ?? _windowBounds)?.center;
+    _lastClickFlipScreenPos = screenPos;
+    _lastClickFlipGoPrev = goPrev;
+    _pendingCursorSnapLocal = null;
+    _pendingCursorSnapBounds = null;
+    return _ClickFlipAnchor(
+      screenPos: screenPos,
+      side: side,
+      epoch: _clickFlipEpoch,
+    );
+  }
+
+  /// 画布悬停回调：用户主动明显移动鼠标时解除原地连点方向锁并取消待执行光标吸附。
+  void notePointerHover(Offset localPos) {
+    if (_lastClickFlipScreenPos == null && _pendingCursorSnapLocal == null) {
+      return;
+    }
+    if (_applyingWindowBounds || _pendingWindowBounds != null) return;
+    final screenPos = _canvasLocalToScreen(localPos);
+    if (screenPos == null) return;
+    final ref = _lastClickFlipScreenPos;
+    if (ref != null && (screenPos - ref).distance > 12.0) {
+      _resetClickFlipSession(keepHomeCenter: true);
+    }
+  }
+
   /// 执行当前查看方式配置的鼠标左键单击动作（覆盖全部 9 种查看方式）。
   void handleLeftClick(Offset localPos, Size canvasSize) {
     final action = settings.mouseFor(mode).leftClick;
@@ -2166,13 +2348,38 @@ class ViewerState extends ChangeNotifier {
         return;
       case ClickAction.leftRightPage:
         final width = canvasSize.width > 0 ? canvasSize.width : viewport.width;
-        final goPrev = width > 0 && localPos.dx < width / 2;
-        unawaited(navigate(goPrev ? -1 : 1));
+        final screenPos = _canvasLocalToScreen(localPos);
+        final anchorMode = settings.clickPageAnchor;
+        var goPrev = width > 0 && localPos.dx < width / 2;
+        if (anchorMode != ClickPageAnchor.none &&
+            screenPos != null &&
+            _lastClickFlipScreenPos != null &&
+            _lastClickFlipGoPrev != null &&
+            (screenPos - _lastClickFlipScreenPos!).distance < 8.0) {
+          goPrev = _lastClickFlipGoPrev!;
+        }
+        final anchor = _beginClickFlip(
+          screenPos: screenPos,
+          side: goPrev ? ClickPageSide.left : ClickPageSide.right,
+          goPrev: goPrev,
+        );
+        unawaited(navigate(goPrev ? -1 : 1, clickFlipAnchor: anchor));
       case ClickAction.nextImage:
-        unawaited(navigate(1));
+        final anchor = _beginClickFlip(
+          screenPos: _canvasLocalToScreen(localPos),
+          side: ClickPageSide.any,
+          goPrev: null,
+        );
+        unawaited(navigate(1, clickFlipAnchor: anchor));
       case ClickAction.prevImage:
-        unawaited(navigate(-1));
+        final anchor = _beginClickFlip(
+          screenPos: _canvasLocalToScreen(localPos),
+          side: ClickPageSide.any,
+          goPrev: null,
+        );
+        unawaited(navigate(-1, clickFlipAnchor: anchor));
       case ClickAction.toggleZoom:
+        _resetClickFlipSession();
         cancelSmoothZoom();
         if (mode.isScrollMode) {
           if ((stripZoom - 1.0).abs() < 0.01) {
@@ -2196,12 +2403,15 @@ class ViewerState extends ChangeNotifier {
           }
         }
       case ClickAction.toggleFullscreen:
+        _resetClickFlipSession();
         unawaited(toggleFullscreen());
       case ClickAction.maximize:
+        _resetClickFlipSession();
         unawaited(toggleMaximize());
       case ClickAction.togglePlay:
         toggleAnimPlay();
       case ClickAction.closeWindow:
+        _resetClickFlipSession();
         unawaited(requestClose());
     }
   }

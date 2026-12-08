@@ -43,6 +43,10 @@ class FlutterWindow : public Win32Window {
   bool BeginWindowDrag();
   void EndWindowDrag(bool release_capture);
 
+  // 将鼠标光标移动到窗口客户区内的指定逻辑坐标（DPI 感知，避免后台抢手）。
+  bool MoveCursorToWindowLocal(double local_x, double local_y,
+                               double max_drift_dip);
+
   bool IsGrabbingCursorActive() const {
     return grabbing_cursor_ || window_dragging_;
   }
@@ -72,6 +76,8 @@ class FlutterWindow : public Win32Window {
   bool window_dragging_ = false;
   POINT drag_start_cursor_ = {0, 0};
   RECT drag_start_window_rect_ = {0, 0, 0, 0};
+  POINT last_click_cursor_ = {0, 0};
+  bool has_last_click_cursor_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

@@ -983,4 +983,25 @@ const translations = <String, List<String>>{
     "左右クリックでページ送り",
     "좌우 클릭 페이지 이동",
   ],
+  "关闭（保持居中）": ["關閉（保持居中）", "Off (keep centered)", "オフ（中央維持）", "끄기 (중앙 유지)"],
+  "窗口接住鼠标": [
+    "窗口接住鼠標",
+    "Window follows cursor",
+    "ウィンドウをカーソルに合わせる",
+    "창을 커서에 맞추기",
+  ],
+  "光标吸附到窗口": [
+    "光標吸附到窗口",
+    "Cursor snaps to window",
+    "カーソルをウィンドウに吸着",
+    "커서를 창에 맞추기",
+  ],
+  "单击翻页": ["單擊翻頁", "Click-to-flip", "クリックでページ送り", "클릭 페이지 이동"],
+  "翻页防脱靶": ["翻頁防脫靶", "Keep click target in reach", "クリック位置ズレ防止", "클릭 위치 유지"],
+  "大小图切换导致窗口缩放时，自动让窗口接住鼠标或将光标吸附到新窗口同侧，方便原地连点翻页": [
+    "大小圖切換導致窗口縮放時，自動讓窗口接住鼠標或將光標吸附到新窗口同側，方便原地連點翻頁",
+    "When window size changes between images, keep the window under your cursor or snap the cursor to the same side for effortless repeated clicking",
+    "画像サイズの変化でウィンドウが伸縮しても、ウィンドウをカーソルに合わせるかカーソルを同じ側へ吸着させ、その場で連続クリックできます",
+    "이미지 크기 차이로 창 크기가 바뀔 때 창이 커서를 따라오거나 커서를 같은 쪽에 맞춰 제자리에서 편하게 연속 클릭할 수 있습니다",
+  ],
 };

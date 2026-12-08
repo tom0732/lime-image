@@ -613,6 +613,7 @@ class _ImageCanvasState extends State<ImageCanvas>
         onPointerSignal: _onSignal,
         onPointerDown: _onDown,
         onPointerMove: _onMove,
+        onPointerHover: (e) => s.notePointerHover(e.localPosition),
         onPointerUp: _onUp,
         onPointerCancel: _onCancel,
         onPointerPanZoomStart: (_) {

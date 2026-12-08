@@ -620,6 +620,17 @@ class _SettingsPageState extends State<SettingsPage> {
 
   List<Widget> _mouseSection() {
     return [
+      _header(lt("单击翻页")),
+      _dropdown<ClickPageAnchor>(
+        lt("翻页防脱靶"),
+        cfg.clickPageAnchor,
+        ClickPageAnchor.values,
+        (v) => v.label,
+        (v) => _set(() => cfg.clickPageAnchor = v),
+        hint: lt(
+          "大小图切换导致窗口缩放时，自动让窗口接住鼠标或将光标吸附到新窗口同侧，方便原地连点翻页",
+        ),
+      ),
       _header(lt("鼠标与滚轮（每种查看方式独立设置）")),
       for (final m in ViewMode.values) ...[
         Padding(

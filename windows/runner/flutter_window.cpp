@@ -7,6 +7,8 @@
 
 #pragma comment(lib, "comctl32.lib")
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -105,6 +107,30 @@ bool IsPrimaryMouseButtonDown() {
   return (::GetAsyncKeyState(vk) & 0x8000) != 0;
 }
 
+bool IsPrimaryMouseUpMessage(UINT message) {
+  return message ==
+         (::GetSystemMetrics(SM_SWAPBUTTON) ? WM_RBUTTONUP : WM_LBUTTONUP);
+}
+
+bool ReadEncodableDouble(const flutter::EncodableMap& map, const char* key,
+                         double* out) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return false;
+  if (const auto* d = std::get_if<double>(&it->second)) {
+    *out = *d;
+    return true;
+  }
+  if (const auto* i32 = std::get_if<int32_t>(&it->second)) {
+    *out = static_cast<double>(*i32);
+    return true;
+  }
+  if (const auto* i64 = std::get_if<int64_t>(&it->second)) {
+    *out = static_cast<double>(*i64);
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(
@@ -166,6 +192,20 @@ bool FlutterWindow::OnCreate() {
           dart_channel_ready_ = true;
           const bool started = BeginWindowDrag();
           result->Success(flutter::EncodableValue(started));
+        } else if (call.method_name() == "moveCursorToWindowLocal") {
+          bool moved = false;
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            double x = 0.0;
+            double y = 0.0;
+            double max_drift = 18.0;
+            ReadEncodableDouble(*args, "maxDrift", &max_drift);
+            if (ReadEncodableDouble(*args, "x", &x) &&
+                ReadEncodableDouble(*args, "y", &y)) {
+              moved = MoveCursorToWindowLocal(x, y, max_drift);
+            }
+          }
+          result->Success(flutter::EncodableValue(moved));
         } else if (call.method_name() == "consumePendingFiles") {
           dart_channel_ready_ = true;
           flutter::EncodableList list;
@@ -341,6 +381,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     grabbing_cursor_ = false;
   }
 
+  if (!window_dragging_ && IsPrimaryMouseUpMessage(message)) {
+    if (::GetCursorPos(&last_click_cursor_)) {
+      has_last_click_cursor_ = true;
+    }
+  }
+
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
@@ -505,6 +551,60 @@ void FlutterWindow::ApplyGrabbingCursor() {
   }
 }
 
+bool FlutterWindow::MoveCursorToWindowLocal(double local_x, double local_y,
+                                            double max_drift_dip) {
+  HWND hwnd = GetHandle();
+  if (!hwnd || !::IsWindowVisible(hwnd) || ::IsIconic(hwnd)) {
+    return false;
+  }
+  if (::GetForegroundWindow() != hwnd || window_dragging_ ||
+      IsPrimaryMouseButtonDown()) {
+    return false;
+  }
+  const UINT raw_dpi = ::GetDpiForWindow(hwnd);
+  const double scale = (raw_dpi > 0 ? static_cast<double>(raw_dpi) : 96.0) /
+                       96.0;
+  if (has_last_click_cursor_ && max_drift_dip > 0.0) {
+    POINT cur = {0, 0};
+    if (!::GetCursorPos(&cur)) {
+      return false;
+    }
+    const double max_drift_px = max_drift_dip * scale;
+    const double dx = static_cast<double>(cur.x - last_click_cursor_.x);
+    const double dy = static_cast<double>(cur.y - last_click_cursor_.y);
+    if (dx * dx + dy * dy > max_drift_px * max_drift_px) {
+      return false;
+    }
+  }
+  RECT client = {0, 0, 0, 0};
+  if (!::GetClientRect(hwnd, &client)) {
+    return false;
+  }
+  const int cw = client.right - client.left;
+  const int ch = client.bottom - client.top;
+  if (cw <= 0 || ch <= 0) {
+    return false;
+  }
+  const int edge = std::max(1, static_cast<int>(std::lround(6.0 * scale)));
+  const int min_x = std::min(edge, cw / 2);
+  const int max_x = std::max(min_x, cw - 1 - min_x);
+  const int min_y = std::min(edge, ch / 2);
+  const int max_y = std::max(min_y, ch - 1 - min_y);
+  POINT pt = {
+      std::clamp(static_cast<int>(std::lround(local_x * scale)), min_x, max_x),
+      std::clamp(static_cast<int>(std::lround(local_y * scale)), min_y, max_y),
+  };
+  if (!::ClientToScreen(hwnd, &pt)) {
+    return false;
+  }
+  if (!::SetCursorPos(pt.x, pt.y)) {
+    return false;
+  }
+  last_click_cursor_ = pt;
+  has_last_click_cursor_ = true;
+  return true;
+}
+
 // static
 LRESULT CALLBACK FlutterWindow::ResizeChildProc(HWND hwnd, UINT message,
                                                 WPARAM wparam, LPARAM lparam,
@@ -519,6 +619,11 @@ LRESULT CALLBACK FlutterWindow::ResizeChildProc(HWND hwnd, UINT message,
   if (message == WM_SETCURSOR && self && self->IsGrabbingCursorActive()) {
     self->ApplyGrabbingCursor();
     return TRUE;
+  }
+  if (self && !self->window_dragging_ && IsPrimaryMouseUpMessage(message)) {
+    if (::GetCursorPos(&self->last_click_cursor_)) {
+      self->has_last_click_cursor_ = true;
+    }
   }
   if (message == WM_NCDESTROY) {
     ::RemoveWindowSubclass(hwnd, FlutterWindow::ResizeChildProc, id);

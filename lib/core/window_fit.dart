@@ -24,6 +24,9 @@ class WindowFitPlan {
   final Offset offset;
 }
 
+/// 单击翻页在窗口内的目标热区侧。
+enum ClickPageSide { left, right, any }
+
 /// 纯 Dart 无画布窗口贴合几何计算器。
 ///
 /// 统一约束：
@@ -378,6 +381,102 @@ class WindowFit {
     );
   }
 
+  /// 方案 A：窗口接住鼠标。
+  ///
+  /// 若 [cursorScreenPos] 已经落在 [desiredBounds] 的同侧可点击安全区内，
+  /// 则保持 [desiredBounds] 原样不动；否则仅做最小平移使鼠标落入舒适安全区，
+  /// 并确保最终窗口仍完整位于 [workArea] 内。
+  static Rect anchorBoundsToCursor({
+    required Rect desiredBounds,
+    required Rect workArea,
+    required Offset cursorScreenPos,
+    required ClickPageSide side,
+    double topReserved = 0,
+    double bottomReserved = 0,
+    double topHoverGuard = 0,
+  }) {
+    if (desiredBounds.isEmpty) return desiredBounds;
+    final hard = _clickAnchorZone(
+      windowSize: desiredBounds.size,
+      side: side,
+      topReserved: topReserved,
+      bottomReserved: bottomReserved,
+      topHoverGuard: topHoverGuard,
+      comfort: false,
+    );
+    final relX = cursorScreenPos.dx - desiredBounds.left;
+    final relY = cursorScreenPos.dy - desiredBounds.top;
+    final xOk = relX >= hard.minX && relX <= hard.maxX;
+    final yOk = relY >= hard.minY && relY <= hard.maxY;
+    if (xOk && yOk) return desiredBounds;
+
+    final comfort = _clickAnchorZone(
+      windowSize: desiredBounds.size,
+      side: side,
+      topReserved: topReserved,
+      bottomReserved: bottomReserved,
+      topHoverGuard: topHoverGuard,
+      comfort: true,
+    );
+    final newLeft = xOk
+        ? desiredBounds.left
+        : desiredBounds.left.clamp(
+            cursorScreenPos.dx - comfort.maxX,
+            cursorScreenPos.dx - comfort.minX,
+          );
+    final newTop = yOk
+        ? desiredBounds.top
+        : desiredBounds.top.clamp(
+            cursorScreenPos.dy - comfort.maxY,
+            cursorScreenPos.dy - comfort.minY,
+          );
+    return clampBoundsToWorkArea(
+      Rect.fromLTWH(newLeft, newTop, desiredBounds.width, desiredBounds.height),
+      workArea,
+    );
+  }
+
+  /// 方案 C：光标吸附到窗口。
+  ///
+  /// 若 [cursorScreenPos] 已经落在 [targetBounds] 的同侧可点击安全区内，
+  /// 返回 `null`（不移动光标）；否则返回相对 [targetBounds] 左上角的最小位移
+  /// 逻辑吸附坐标，使光标稳稳回到新窗口同侧舒适热区。
+  static Offset? computeCursorSnapTarget({
+    required Rect targetBounds,
+    required Offset cursorScreenPos,
+    required ClickPageSide side,
+    double topReserved = 0,
+    double bottomReserved = 0,
+    double topHoverGuard = 0,
+  }) {
+    if (targetBounds.isEmpty) return null;
+    final hard = _clickAnchorZone(
+      windowSize: targetBounds.size,
+      side: side,
+      topReserved: topReserved,
+      bottomReserved: bottomReserved,
+      topHoverGuard: topHoverGuard,
+      comfort: false,
+    );
+    final relX = cursorScreenPos.dx - targetBounds.left;
+    final relY = cursorScreenPos.dy - targetBounds.top;
+    final xOk = relX >= hard.minX && relX <= hard.maxX;
+    final yOk = relY >= hard.minY && relY <= hard.maxY;
+    if (xOk && yOk) return null;
+
+    final comfort = _clickAnchorZone(
+      windowSize: targetBounds.size,
+      side: side,
+      topReserved: topReserved,
+      bottomReserved: bottomReserved,
+      topHoverGuard: topHoverGuard,
+      comfort: true,
+    );
+    final snapX = xOk ? relX : relX.clamp(comfort.minX, comfort.maxX);
+    final snapY = yOk ? relY : relY.clamp(comfort.minY, comfort.maxY);
+    return Offset(snapX, snapY);
+  }
+
   /// 将窗口矩形钳位在指定显示器工作区内（优先保持尺寸，位置回拉至可见区）。
   static Rect clampBoundsToWorkArea(Rect rect, Rect workArea) {
     if (workArea.isEmpty) return rect;
@@ -415,6 +514,71 @@ class WindowFit {
   }
 
   static double _ceilPx(double v) => (v - 1e-6).ceilToDouble();
+
+  static ({double minX, double maxX, double minY, double maxY})
+  _clickAnchorZone({
+    required Size windowSize,
+    required ClickPageSide side,
+    required double topReserved,
+    required double bottomReserved,
+    required double topHoverGuard,
+    required bool comfort,
+  }) {
+    final w = math.max(1.0, windowSize.width);
+    final h = math.max(1.0, windowSize.height);
+    final contentTop = topReserved.clamp(0.0, h);
+    final contentBottom = math.max(contentTop + 1.0, h - bottomReserved);
+    final vpH = contentBottom - contentTop;
+
+    final basePadY = comfort
+        ? math.min(40.0, vpH * 0.2)
+        : math.min(12.0, vpH * 0.15);
+    final guardTop = math.min(topHoverGuard, vpH * 0.35);
+    final padTop = math.max(basePadY, guardTop);
+    final padBottom = basePadY;
+
+    final double minY;
+    final double maxY;
+    if (contentTop + padTop <= contentBottom - padBottom) {
+      minY = contentTop + padTop;
+      maxY = contentBottom - padBottom;
+    } else {
+      final midY = (contentTop + contentBottom) / 2;
+      minY = midY;
+      maxY = midY;
+    }
+
+    final padX = comfort ? math.min(48.0, w * 0.16) : math.min(12.0, w * 0.1);
+    final deadX = comfort ? math.min(28.0, w * 0.08) : math.min(6.0, w * 0.04);
+    final halfW = w / 2;
+    final double rawMinX;
+    final double rawMaxX;
+    final double fallbackX;
+    switch (side) {
+      case ClickPageSide.any:
+        rawMinX = padX;
+        rawMaxX = w - padX;
+        fallbackX = halfW;
+      case ClickPageSide.left:
+        rawMinX = padX;
+        rawMaxX = halfW - deadX;
+        fallbackX = w * 0.25;
+      case ClickPageSide.right:
+        rawMinX = halfW + deadX;
+        rawMaxX = w - padX;
+        fallbackX = w * 0.75;
+    }
+    final double minX;
+    final double maxX;
+    if (rawMinX <= rawMaxX) {
+      minX = rawMinX;
+      maxX = rawMaxX;
+    } else {
+      minX = fallbackX;
+      maxX = fallbackX;
+    }
+    return (minX: minX, maxX: maxX, minY: minY, maxY: maxY);
+  }
 
   static ({double effMinW, double effMinH, Size minVp, Size maxVp})
   _viewportBounds({

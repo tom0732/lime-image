@@ -300,4 +300,115 @@ void main() {
       expect(expanded.bottom, lessThanOrEqualTo(workArea.bottom));
     });
   });
+
+  group('WindowFit click-page anti-miss anchoring', () {
+    test('anchorBoundsToCursor moves small window to catch right cursor', () {
+      const smallCentered = Rect.fromLTWH(750, 360, 420, 320);
+      const cursor = Offset(1400, 520);
+
+      final anchored = WindowFit.anchorBoundsToCursor(
+        desiredBounds: smallCentered,
+        workArea: workArea,
+        cursorScreenPos: cursor,
+        side: ClickPageSide.right,
+        topHoverGuard: 48,
+      );
+
+      expect(anchored.size, smallCentered.size);
+      expect(anchored.top, smallCentered.top);
+      expect(cursor.dx, greaterThan(anchored.center.dx + 20));
+      expect(cursor.dx, lessThan(anchored.right - 20));
+      expect(anchored.right, lessThanOrEqualTo(workArea.right));
+    });
+
+    test('anchorBoundsToCursor keeps bounds unchanged when already safe', () {
+      const largeCentered = Rect.fromLTWH(160, 70, 1600, 900);
+      const cursor = Offset(1400, 520);
+
+      final anchored = WindowFit.anchorBoundsToCursor(
+        desiredBounds: largeCentered,
+        workArea: workArea,
+        cursorScreenPos: cursor,
+        side: ClickPageSide.right,
+        topHoverGuard: 48,
+      );
+
+      expect(anchored, largeCentered);
+    });
+
+    test('anchorBoundsToCursor avoids auto-hide title bar hover zone', () {
+      const flatCentered = Rect.fromLTWH(560, 360, 800, 320);
+      const cursorNearTop = Offset(1120, 372);
+
+      final anchored = WindowFit.anchorBoundsToCursor(
+        desiredBounds: flatCentered,
+        workArea: workArea,
+        cursorScreenPos: cursorNearTop,
+        side: ClickPageSide.right,
+        topHoverGuard: 48,
+      );
+
+      expect(anchored.left, flatCentered.left);
+      expect(cursorNearTop.dy - anchored.top, greaterThanOrEqualTo(48));
+    });
+
+    test('anchorBoundsToCursor clamps cleanly near screen edge', () {
+      const smallCentered = Rect.fromLTWH(750, 360, 420, 320);
+      const edgeCursor = Offset(1905, 520);
+
+      final anchored = WindowFit.anchorBoundsToCursor(
+        desiredBounds: smallCentered,
+        workArea: workArea,
+        cursorScreenPos: edgeCursor,
+        side: ClickPageSide.right,
+      );
+
+      expect(anchored.right, workArea.right);
+      expect(edgeCursor.dx, greaterThan(anchored.center.dx));
+      expect(edgeCursor.dx, lessThan(anchored.right));
+    });
+
+    test('computeCursorSnapTarget snaps minimal delta and skips safe pos', () {
+      const smallCentered = Rect.fromLTWH(750, 360, 420, 320);
+      const cursor = Offset(1400, 520);
+
+      final snap = WindowFit.computeCursorSnapTarget(
+        targetBounds: smallCentered,
+        cursorScreenPos: cursor,
+        side: ClickPageSide.right,
+        topHoverGuard: 48,
+      );
+
+      expect(snap, isNotNull);
+      expect(snap!.dx, closeTo(420 - 48, 1e-6));
+      expect(snap.dy, closeTo(520 - 360, 1e-6));
+
+      // Returning to large centered image: snapped screen cursor is already in
+      // the right safe zone, so no extra cursor jump is emitted.
+      const largeCentered = Rect.fromLTWH(160, 70, 1600, 900);
+      final snappedScreen = smallCentered.topLeft + snap;
+      final backSnap = WindowFit.computeCursorSnapTarget(
+        targetBounds: largeCentered,
+        cursorScreenPos: snappedScreen,
+        side: ClickPageSide.right,
+        topHoverGuard: 48,
+      );
+      expect(backSnap, isNull);
+    });
+
+    test('computeCursorSnapTarget snaps crossed left click back to left', () {
+      const centered = Rect.fromLTWH(560, 220, 800, 600);
+      const crossedCursor = Offset(1050, 400);
+
+      final snap = WindowFit.computeCursorSnapTarget(
+        targetBounds: centered,
+        cursorScreenPos: crossedCursor,
+        side: ClickPageSide.left,
+      );
+
+      expect(snap, isNotNull);
+      expect(snap!.dx, lessThan(centered.width / 2 - 20));
+      expect(snap.dy, closeTo(400 - 220, 1e-6));
+    });
+  });
 }

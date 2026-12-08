@@ -63,6 +63,17 @@ enum ClickAction {
   String get label => lt(_label);
 }
 
+/// 单击翻页遇到图片尺寸变化时的防脱靶策略
+enum ClickPageAnchor {
+  none('关闭（保持居中）'),
+  windowFollowCursor('窗口接住鼠标'),
+  cursorFollowWindow('光标吸附到窗口');
+
+  const ClickPageAnchor(this._label);
+  final String _label;
+  String get label => lt(_label);
+}
+
 enum DragButton {
   left('左键'),
   middle('中键'),

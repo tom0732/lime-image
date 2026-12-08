@@ -805,4 +805,210 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
     },
   );
+
+  testWidgets(
+    'clickPageAnchor supports window-follow (Plan A), cursor-snap (Plan C) and none',
+    (tester) async {
+      const wmChannel = MethodChannel('window_manager');
+      const platformChannel = MethodChannel('limeimage/platform');
+      final snapCalls = <Offset>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(wmChannel, (call) async {
+            if (call.method == 'isMaximized' || call.method == 'isFullScreen') {
+              return false;
+            }
+            if (call.method == 'getBounds') {
+              return <String, double>{
+                'x': 160,
+                'y': 70,
+                'width': 1600,
+                'height': 900,
+              };
+            }
+            return null;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (call) async {
+            if (call.method == 'moveCursorToWindowLocal') {
+              final args = (call.arguments as Map).cast<String, Object?>();
+              snapCalls.add(
+                Offset(
+                  (args['x']! as num).toDouble(),
+                  (args['y']! as num).toDouble(),
+                ),
+              );
+              return true;
+            }
+            return null;
+          });
+      PlatformOps.forceNativeWindowOpsForTest = true;
+      addTearDown(() {
+        PlatformOps.resetNativeWindowOpsForTest();
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(wmChannel, null);
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(platformChannel, null);
+      });
+
+      final settingsService = _TestSettingsService();
+      settingsService.settings
+        ..titleBarAutoHide = true
+        ..titleBarHeight = 34
+        ..clickPageAnchor = ClickPageAnchor.windowFollowCursor;
+      settingsService.settings.mouseFor(ViewMode.originalSize).leftClick =
+          ClickAction.leftRightPage;
+
+      final imgBig1 = _makeDecoded(1600, 900);
+      final imgSmall = _makeDecoded(420, 320);
+      final imgBig2 = _makeDecoded(1600, 900);
+      final imgFull = _makeDecoded(1920, 1040);
+      final folder = FolderService(settingsService.settings)
+        ..entries = [
+          FileEntry('big1.png'),
+          FileEntry('small.png'),
+          FileEntry('big2.png'),
+          FileEntry('full.png'),
+        ]
+        ..index = 0;
+      final images = _FakeImages({
+        'big1.png': imgBig1,
+        'small.png': imgSmall,
+        'big2.png': imgBig2,
+        'full.png': imgFull,
+      });
+      const workArea = Rect.fromLTWH(0, 0, 1920, 1040);
+      const bigBounds = Rect.fromLTWH(160, 70, 1600, 900);
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: folder,
+              images: images,
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.originalSize
+            ..image = imgBig1
+            ..viewport = bigBounds.size;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: bigBounds,
+      );
+      addTearDown(() {
+        state.dispose();
+        folder.dispose();
+        settingsService.dispose();
+        imgBig1.dispose();
+        imgSmall.dispose();
+        imgBig2.dispose();
+        imgFull.dispose();
+      });
+
+      // —— 方案 A：窗口接住鼠标 + 切回大图自动回中 ——
+      // 屏幕坐标 (1400, 520) 位于大图右半区
+      state.handleLeftClick(const Offset(1240, 450), bigBounds.size);
+      await tester.pump();
+      await tester.pump();
+
+      expect(folder.index, 1);
+      final smallBoundsA = state.windowBounds!;
+      expect(smallBoundsA.size, const Size(420, 320));
+      expect(1400.0, greaterThan(smallBoundsA.center.dx + 20));
+      expect(1400.0, lessThan(smallBoundsA.right - 20));
+      expect(snapCalls, isEmpty);
+
+      // 手指不动继续原地点击屏幕 (1400, 520) -> 切回大图并回归原居中位置
+      state.handleLeftClick(
+        Offset(1400 - smallBoundsA.left, 520 - smallBoundsA.top),
+        smallBoundsA.size,
+      );
+      await tester.pump();
+      await tester.pump();
+
+      expect(folder.index, 2);
+      expect(state.windowBounds, bigBounds);
+
+      // 原地连点方向锁：在小图偏右侧窗口内点左半边后遇到满屏宽图，
+      // 虽物理坐标已落在满屏图中线右侧，原地继续点仍保持上一张方向。
+      folder.index = 1;
+      state
+        ..image = imgSmall
+        ..viewport = smallBoundsA.size;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: smallBoundsA,
+      );
+      // 先点小图左半区（屏幕 x ≈ smallBoundsA.left + 100 > 960）触发上一张到 index 0，
+      // 再人工切到满屏图检查原地再点不会误判成下一张
+      state.handleLeftClick(const Offset(100, 160), smallBoundsA.size);
+      await tester.pump();
+      await tester.pump();
+      expect(folder.index, 0);
+      final lockedScreenX = smallBoundsA.left + 100;
+      expect(lockedScreenX, greaterThan(workArea.center.dx));
+
+      folder.index = 3;
+      state
+        ..image = imgFull
+        ..viewport = workArea.size;
+      state.setWindowMetricsForTest(workArea: workArea, windowBounds: workArea);
+      state.handleLeftClick(Offset(lockedScreenX, 520), workArea.size);
+      await tester.pump();
+      await tester.pump();
+      expect(folder.index, 2);
+
+      // 主动移动鼠标超过 12px 后解除方向锁：点右侧恢复下一张
+      state.notePointerHover(const Offset(1500, 520));
+      state.handleLeftClick(const Offset(1500, 520), bigBounds.size);
+      await tester.pump();
+      await tester.pump();
+      expect(folder.index, 3);
+
+      // —— 方案 C：窗口居中不动 + 光标吸附到新窗口同侧 ——
+      settingsService.settings.clickPageAnchor =
+          ClickPageAnchor.cursorFollowWindow;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: bigBounds,
+      );
+      await state.goToIndex(0);
+      await tester.pump();
+      await tester.pump();
+      snapCalls.clear();
+
+      state.handleLeftClick(const Offset(1240, 450), bigBounds.size);
+      await tester.pump();
+      await tester.pump();
+
+      expect(folder.index, 1);
+      const smallCentered = Rect.fromLTWH(750, 360, 420, 320);
+      expect(state.windowBounds, smallCentered);
+      expect(snapCalls, hasLength(1));
+      expect(snapCalls.single.dx, closeTo(420 - 48, 1e-6));
+      expect(snapCalls.single.dy, closeTo(520 - 360, 1e-6));
+
+      // 在吸附后的位置继续原地点击 -> 切回大图时该位置已在右半区安全区内，不再多余跳转
+      state.handleLeftClick(snapCalls.single, smallCentered.size);
+      await tester.pump();
+      await tester.pump();
+      expect(folder.index, 2);
+      expect(state.windowBounds, bigBounds);
+      expect(snapCalls, hasLength(1));
+
+      // —— 关闭：窗口保持居中，不移动光标 ——
+      settingsService.settings.clickPageAnchor = ClickPageAnchor.none;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: bigBounds,
+      );
+      await state.goToIndex(0);
+      await tester.pump();
+      await tester.pump();
+      state.handleLeftClick(const Offset(1240, 450), bigBounds.size);
+      await tester.pump();
+      await tester.pump();
+      expect(folder.index, 1);
+      expect(state.windowBounds, smallCentered);
+      expect(snapCalls, hasLength(1));
+    },
+  );
 }

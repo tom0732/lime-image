@@ -139,6 +139,7 @@ void main() {
         ..panInertia = false
         ..inertiaFriction = 0.00002
         ..doubleClickAction = DoubleClickAction.toggleZoom
+        ..clickPageAnchor = ClickPageAnchor.cursorFollowWindow
         ..wrapAround = false
         ..upscaleSmallImages = true
         ..applyExifOrientation = false
@@ -224,6 +225,11 @@ void main() {
         'wheel': 'zoom',
       }, MouseBindings.defaultsFor(ViewMode.comic));
       expect(legacy.leftClick, ClickAction.none);
+      // 兼容旧版未包含 clickPageAnchor 键的配置：回退为方案 A（窗口接住鼠标）
+      expect(
+        Settings.fromJson({}).clickPageAnchor,
+        ClickPageAnchor.windowFollowCursor,
+      );
     });
 
     test('ConvertPreset 全部字段往返无静默丢失', () {

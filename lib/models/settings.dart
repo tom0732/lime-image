@@ -148,6 +148,7 @@ class Settings {
   bool panInertia = true;
   double inertiaFriction = 0.0000135;
   DoubleClickAction doubleClickAction = DoubleClickAction.toggleFullscreen;
+  ClickPageAnchor clickPageAnchor = ClickPageAnchor.windowFollowCursor;
   bool wrapAround = true;
   bool upscaleSmallImages = false;
   bool applyExifOrientation = true;
@@ -347,6 +348,7 @@ class Settings {
     'panInertia': panInertia,
     'inertiaFriction': inertiaFriction,
     'doubleClickAction': doubleClickAction.name,
+    'clickPageAnchor': clickPageAnchor.name,
     'wrapAround': wrapAround,
     'upscaleSmallImages': upscaleSmallImages,
     'applyExifOrientation': applyExifOrientation,
@@ -476,6 +478,11 @@ class Settings {
       DoubleClickAction.values,
       j['doubleClickAction'],
       s.doubleClickAction,
+    );
+    s.clickPageAnchor = enumFromName(
+      ClickPageAnchor.values,
+      j['clickPageAnchor'],
+      s.clickPageAnchor,
     );
     s.wrapAround = b('wrapAround', s.wrapAround);
     s.upscaleSmallImages = b('upscaleSmallImages', s.upscaleSmallImages);

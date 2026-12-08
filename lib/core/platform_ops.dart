@@ -106,6 +106,27 @@ class PlatformOps {
     }
   }
 
+  /// 将系统光标移动到当前看图窗口客户区内的指定逻辑坐标（方案 C 光标吸附）。
+  ///
+  /// 仅当窗口位于前台、未拖动且自上次点击后用户未主动把鼠标移出 [maxUserDrift]
+  /// 逻辑像素时才移动，返回 true 表示已实际移动。
+  static Future<bool> moveCursorToWindowLocal(
+    ui.Offset localPos, {
+    double maxUserDrift = 18.0,
+  }) async {
+    if (!_supportsNativeWindowOps) return false;
+    try {
+      final ok = await _channel.invokeMethod<bool>('moveCursorToWindowLocal', {
+        'x': localPos.dx,
+        'y': localPos.dy,
+        'maxDrift': maxUserDrift,
+      });
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @visibleForTesting
   static void resetNativeWindowOpsForTest() {
     _grabbingCursor = false;
