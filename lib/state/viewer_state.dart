@@ -292,7 +292,10 @@ class ViewerState extends ChangeNotifier {
     return (vw * 1.25).round().clamp(256, settings.maxDecodeDimension);
   }
 
-  Future<void> reload({
+  Future<void> reload({bool keepTransform = false}) =>
+      _reload(keepTransform: keepTransform);
+
+  Future<void> _reload({
     bool keepTransform = false,
     _ClickFlipAnchor? clickFlipAnchor,
   }) async {
@@ -340,7 +343,7 @@ class ViewerState extends ChangeNotifier {
 
       _setupAnimation();
       if (!keepTransform) {
-        applyFitForMode(clickFlipAnchor: clickFlipAnchor);
+        _applyFitForMode(clickFlipAnchor: clickFlipAnchor);
       }
       if (settings.rememberLastFolder) {
         settingsService.update((s) => s.lastImagePath = path, notify: false);
@@ -586,7 +589,10 @@ class ViewerState extends ChangeNotifier {
     return s.clamp(effMin, effMax);
   }
 
-  void applyFitForMode({
+  void applyFitForMode({bool allowWindowResize = true}) =>
+      _applyFitForMode(allowWindowResize: allowWindowResize);
+
+  void _applyFitForMode({
     bool allowWindowResize = true,
     _ClickFlipAnchor? clickFlipAnchor,
   }) {
@@ -1633,16 +1639,18 @@ class ViewerState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // 导航
   // ---------------------------------------------------------------------------
-  Future<void> navigate(int delta, {_ClickFlipAnchor? clickFlipAnchor}) async {
+  Future<void> navigate(int delta) => _navigate(delta);
+
+  Future<void> _navigate(int delta, {_ClickFlipAnchor? anchor}) async {
     if (folder.isEmpty) return;
-    if (clickFlipAnchor == null) _resetClickFlipSession();
+    if (anchor == null) _resetClickFlipSession();
     _navDirection = delta < 0 ? -1 : 1;
     final step = mode == ViewMode.doublePage ? delta * 2 : delta;
     if (!folder.step(step)) return;
     clearToast();
     // 锁定模式不是“原封不动”，而是重新应用锁定的缩放率 + 锚点，
     // 同分辨率结果完全一致，不同分辨率也不会飞到画面外。
-    await reload(clickFlipAnchor: clickFlipAnchor);
+    await _reload(clickFlipAnchor: anchor);
     if (mode == ViewMode.comic) _scrollToCurrentInComic();
     if (mode == ViewMode.longStrip) _resetStripScroll();
   }
@@ -2360,21 +2368,21 @@ class ViewerState extends ChangeNotifier {
           side: goPrev ? ClickPageSide.left : ClickPageSide.right,
           goPrev: goPrev,
         );
-        unawaited(navigate(goPrev ? -1 : 1, clickFlipAnchor: anchor));
+        unawaited(_navigate(goPrev ? -1 : 1, anchor: anchor));
       case ClickAction.nextImage:
         final anchor = _beginClickFlip(
           screenPos: _canvasLocalToScreen(localPos),
           side: ClickPageSide.any,
           goPrev: null,
         );
-        unawaited(navigate(1, clickFlipAnchor: anchor));
+        unawaited(_navigate(1, anchor: anchor));
       case ClickAction.prevImage:
         final anchor = _beginClickFlip(
           screenPos: _canvasLocalToScreen(localPos),
           side: ClickPageSide.any,
           goPrev: null,
         );
-        unawaited(navigate(-1, clickFlipAnchor: anchor));
+        unawaited(_navigate(-1, anchor: anchor));
       case ClickAction.toggleZoom:
         _resetClickFlipSession();
         cancelSmoothZoom();
