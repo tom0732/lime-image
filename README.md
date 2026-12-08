@@ -250,5 +250,3 @@ PSD 和 RAW 会先秒开里面自带的预览图，不用等完整解码。
 - [docs/design-decisions.md](docs/design-decisions.md) — 架构取舍与解码性能实测
 - [docs/external-diagnostics.md](docs/external-diagnostics.md) — Windows / COM 排障备忘与当前阻塞点
 
-## 赞助
-![赞助](docs/img/donate.png)

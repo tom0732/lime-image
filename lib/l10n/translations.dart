@@ -740,16 +740,6 @@ const translations = <String, List<String>>{
   "项目主页": ["項目主頁", "Project", "プロジェクト", "프로젝트"],
   "作者": ["作者", "Author", "作者", "제작자"],
   "在浏览器中打开": ["在瀏覽器中打開", "Open in browser", "ブラウザーで開く", "브라우저에서 열기"],
-  "捐赠支持": ["捐贈支持", "Donate", "寄付で応援", "후원하기"],
-  "如果 lime image 帮到了你，可以请作者喝杯咖啡。": [
-    "如果 lime image 幫到了你，可以請作者喝杯咖啡。",
-    "If lime image helps you, consider buying the author a coffee.",
-    "lime image が役に立ったら、作者にコーヒーを一杯どうぞ。",
-    "lime image가 도움이 되었다면 제작자에게 커피 한 잔 사주세요.",
-  ],
-  "支付宝": ["支付寶", "Alipay", "Alipay", "알리페이"],
-  "微信": ["微信", "WeChat", "WeChat", "위챗"],
-  "加密货币": ["加密貨幣", "Crypto", "暗号資産", "암호화폐"],
   "网页 JPEG": ["網頁 JPEG", "Web JPEG", "Web 用 JPEG", "웹 JPEG"],
   "缩略图": ["縮略圖", "Thumbnails", "サムネイル", "썸네일"],
   "压缩包已包含所有子文件夹的图片": [
