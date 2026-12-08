@@ -1633,10 +1633,7 @@ class ViewerState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   // 导航
   // ---------------------------------------------------------------------------
-  Future<void> navigate(
-    int delta, {
-    _ClickFlipAnchor? clickFlipAnchor,
-  }) async {
+  Future<void> navigate(int delta, {_ClickFlipAnchor? clickFlipAnchor}) async {
     if (folder.isEmpty) return;
     if (clickFlipAnchor == null) _resetClickFlipSession();
     _navDirection = delta < 0 ? -1 : 1;

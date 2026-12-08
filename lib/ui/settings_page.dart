@@ -627,9 +627,7 @@ class _SettingsPageState extends State<SettingsPage> {
         ClickPageAnchor.values,
         (v) => v.label,
         (v) => _set(() => cfg.clickPageAnchor = v),
-        hint: lt(
-          "大小图切换导致窗口缩放时，自动让窗口接住鼠标或将光标吸附到新窗口同侧，方便原地连点翻页",
-        ),
+        hint: lt("大小图切换导致窗口缩放时，自动让窗口接住鼠标或将光标吸附到新窗口同侧，方便原地连点翻页"),
       ),
       _header(lt("鼠标与滚轮（每种查看方式独立设置）")),
       for (final m in ViewMode.values) ...[
