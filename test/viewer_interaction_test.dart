@@ -45,7 +45,10 @@ class _TestSettingsService extends ChangeNotifier implements SettingsService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Marks extends Fake implements MarksService {}
+class _Marks extends Fake implements MarksService {
+  @override
+  bool isMarked(String path) => false;
+}
 
 class _FakeImages extends Fake implements ImageService {
   _FakeImages([this.pages = const {}]);
