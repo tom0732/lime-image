@@ -408,8 +408,9 @@ class _ViewerPageState extends State<ViewerPage>
                                           ),
                                           decoration: BoxDecoration(
                                             color: scheme.primary,
-                                            borderRadius:
-                                                BorderRadius.circular(8),
+                                            borderRadius: BorderRadius.circular(
+                                              8,
+                                            ),
                                           ),
                                           child: Text(
                                             lt("松手打开图片"),
