@@ -50,6 +50,7 @@ class _ContextMenuRegionState extends State<ContextMenuRegion> {
   @override
   void dispose() {
     if (_current == this) _current = null;
+    s.setContextMenuOpen(false);
     super.dispose();
   }
 
@@ -84,6 +85,8 @@ class _ContextMenuRegionState extends State<ContextMenuRegion> {
           top: 0,
           child: MenuAnchor(
             controller: _controller,
+            onOpen: () => s.setContextMenuOpen(true),
+            onClose: () => s.setContextMenuOpen(false),
             consumeOutsideTap: true,
             menuChildren: _buildMenu(context),
             child: const SizedBox.shrink(),

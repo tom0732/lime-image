@@ -26,6 +26,7 @@ struct WindowLaunchPlan {
   int height = 820;
   COLORREF background_color = RGB(0x18, 0x18, 0x1B);
   bool initial_bounds_applied = false;
+  bool initial_stage_window = false;
   bool native_single_instance = false;
   HANDLE single_instance_mutex = nullptr;
 };

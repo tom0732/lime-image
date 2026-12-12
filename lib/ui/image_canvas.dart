@@ -205,12 +205,15 @@ class _ImageCanvasState extends State<ImageCanvas>
 
   bool _pressingHand = false;
   bool _nativeWindowDragging = false;
+  bool _stageWindowDragging = false;
   bool _primaryDown = false;
   bool _primaryMoved = false;
   bool _primaryDownMenuWasOpen = false;
   _DragMode _dragMode = _DragMode.none;
   Offset _downLocal = Offset.zero;
   Offset _primaryDownPos = Offset.zero;
+  Offset _stageDragStartGlobal = Offset.zero;
+  Rect? _stageDragStartBounds;
   Offset _lastPointer = Offset.zero;
   StreamSubscription<void>? _dragEndSub;
 
@@ -257,6 +260,11 @@ class _ImageCanvasState extends State<ImageCanvas>
   void dispose() {
     _unbindSmoothZoom(s);
     _dragEndSub?.cancel();
+    if (_stageWindowDragging) {
+      _stageWindowDragging = false;
+      s.endStageDrag();
+    }
+    s.setStagePointerCaptured(false);
     if (_pressingHand) {
       unawaited(PlatformOps.setGrabbingCursor(false));
     }
@@ -486,7 +494,13 @@ class _ImageCanvasState extends State<ImageCanvas>
 
     _downLocal = e.localPosition;
     _lastPointer = e.localPosition;
+    _stageDragStartGlobal = e.position;
+    _stageDragStartBounds = s.windowBounds;
     _nativeWindowDragging = false;
+    _stageWindowDragging = false;
+    if (s.isStageMode) {
+      s.setStagePointerCaptured(true);
+    }
 
     if (wantMoveWindow) {
       _dragMode = _DragMode.moveWindow;
@@ -508,8 +522,27 @@ class _ImageCanvasState extends State<ImageCanvas>
     }
     if (_dragMode == _DragMode.moveWindow) {
       if (_nativeWindowDragging) return;
-      if ((e.localPosition - _downLocal).distance < 2.0) return;
+      if (!_stageWindowDragging &&
+          (e.localPosition - _downLocal).distance < 2.0) {
+        return;
+      }
       _primaryMoved = true;
+      if (s.isStageMode) {
+        if (!_stageWindowDragging) {
+          _stageWindowDragging = true;
+          _stageDragStartBounds = s.windowBounds;
+          s.beginStageDrag();
+        }
+        final startBounds = _stageDragStartBounds;
+        if (startBounds != null) {
+          s.dragStageTo(
+            startBounds,
+            e.position - _stageDragStartGlobal,
+            cursorInHost: e.position,
+          );
+        }
+        return;
+      }
       if (s.zoomSessionActive) s.settleSmoothZoomNow();
       _nativeWindowDragging = true;
       unawaited(_startDesktopWindowDrag());
@@ -546,10 +579,12 @@ class _ImageCanvasState extends State<ImageCanvas>
   void _onUp(PointerUpEvent e) {
     final mode = _dragMode;
     final wasNativeDrag = _nativeWindowDragging;
+    final wasStageDrag = _stageWindowDragging;
     final isPrimaryClick =
         _primaryDown &&
         !_primaryMoved &&
         !wasNativeDrag &&
+        !wasStageDrag &&
         !_primaryDownMenuWasOpen &&
         (e.localPosition - _primaryDownPos).distance < 4.0;
     _primaryDown = false;
@@ -557,6 +592,10 @@ class _ImageCanvasState extends State<ImageCanvas>
     _primaryDownMenuWasOpen = false;
     _dragMode = _DragMode.none;
     _nativeWindowDragging = false;
+    _stageWindowDragging = false;
+    _stageDragStartBounds = null;
+    if (wasStageDrag) s.endStageDrag();
+    s.setStagePointerCaptured(false);
     if (_pressingHand) _setPressingHand(false);
     if (mode == _DragMode.panImage) {
       final v = _tracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
@@ -582,6 +621,12 @@ class _ImageCanvasState extends State<ImageCanvas>
     _primaryDown = false;
     _primaryMoved = false;
     _primaryDownMenuWasOpen = false;
+    if (_stageWindowDragging) {
+      _stageWindowDragging = false;
+      _stageDragStartBounds = null;
+      s.endStageDrag();
+    }
+    s.setStagePointerCaptured(false);
     if (_nativeWindowDragging) {
       return;
     }

@@ -14,10 +14,12 @@ class NativeBootstrapInfo {
   const NativeBootstrapInfo({
     this.nativeSingleInstance = false,
     this.initialBoundsApplied = false,
+    this.initialStageWindow = false,
   });
 
   final bool nativeSingleInstance;
   final bool initialBoundsApplied;
+  final bool initialStageWindow;
 }
 
 /// 与系统交互的杂项操作（回收站 / 文件管理器 / 单实例 / 原生打开文件事件）
@@ -37,15 +39,29 @@ class PlatformOps {
   static Stream<void> get windowDragEndedEvents => _windowDragEnded.stream;
 
   static bool _grabbingCursor = false;
+  static bool? _lastStageEnabled;
+  static bool? _lastStageCaptureAll;
+  static ui.Rect? _lastStageRect;
 
   @visibleForTesting
   static bool forceNativeWindowOpsForTest = false;
+
+  @visibleForTesting
+  static bool forceNativeStageForTest = false;
+
+  @visibleForTesting
+  static bool disableNativeStageForTest = false;
 
   static bool get _supportsNativeWindowOps =>
       Platform.isWindows || forceNativeWindowOpsForTest;
 
   /// 当前平台是否支持原生无闪烁桌面拖窗通道（Windows 原生捕获拖窗）。
   static bool get supportsNativeWindowDrag => _supportsNativeWindowOps;
+
+  /// 当前平台是否支持常驻工作区透明舞台与图片外动态点击穿透。
+  static bool get supportsNativeStageWindow =>
+      (Platform.isWindows && !disableNativeStageForTest) ||
+      forceNativeStageForTest;
 
   static void emitOpenFiles(List<String> paths) {
     if (paths.isNotEmpty) _openFiles.add(paths);
@@ -127,10 +143,50 @@ class PlatformOps {
     }
   }
 
+  /// 同步常驻工作区舞台的可交互区域（Windows 原生动态点击穿透）。
+  static Future<void> setStageInputRegion({
+    required bool enabled,
+    bool captureAll = false,
+    ui.Rect? rect,
+  }) async {
+    if (!supportsNativeStageWindow) return;
+    final sameRect =
+        (rect == null && _lastStageRect == null) ||
+        (rect != null &&
+            _lastStageRect != null &&
+            (rect.left - _lastStageRect!.left).abs() < 0.5 &&
+            (rect.top - _lastStageRect!.top).abs() < 0.5 &&
+            (rect.width - _lastStageRect!.width).abs() < 0.5 &&
+            (rect.height - _lastStageRect!.height).abs() < 0.5);
+    if (_lastStageEnabled == enabled &&
+        _lastStageCaptureAll == captureAll &&
+        sameRect) {
+      return;
+    }
+    _lastStageEnabled = enabled;
+    _lastStageCaptureAll = captureAll;
+    _lastStageRect = rect;
+    try {
+      await _channel.invokeMethod<void>('setStageInputRegion', <String, Object>{
+        'enabled': enabled,
+        'captureAll': captureAll,
+        if (rect != null) 'x': rect.left,
+        if (rect != null) 'y': rect.top,
+        if (rect != null) 'width': rect.width,
+        if (rect != null) 'height': rect.height,
+      });
+    } catch (_) {}
+  }
+
   @visibleForTesting
   static void resetNativeWindowOpsForTest() {
     _grabbingCursor = false;
+    _lastStageEnabled = null;
+    _lastStageCaptureAll = null;
+    _lastStageRect = null;
     forceNativeWindowOpsForTest = false;
+    forceNativeStageForTest = false;
+    disableNativeStageForTest = false;
   }
 
   /// 查询 C++ Runner 是否已完成原生单实例接管与初始建窗定位。
@@ -144,6 +200,7 @@ class PlatformOps {
       return NativeBootstrapInfo(
         nativeSingleInstance: map['nativeSingleInstance'] == true,
         initialBoundsApplied: map['initialBoundsApplied'] == true,
+        initialStageWindow: map['initialStageWindow'] == true,
       );
     } catch (_) {
       return const NativeBootstrapInfo();

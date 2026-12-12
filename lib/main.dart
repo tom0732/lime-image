@@ -103,6 +103,7 @@ Future<void> main(List<String> args) async {
     folder: folder,
     images: images,
     marks: marks,
+    initialStageWindow: bootstrap.initialStageWindow,
   );
   state.isFullscreen = cfg.startFullscreen;
 

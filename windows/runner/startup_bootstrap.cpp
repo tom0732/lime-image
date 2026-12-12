@@ -330,6 +330,32 @@ StartupSettings LoadStartupSettings() {
   return cfg;
 }
 
+bool HasLaunchTarget(const std::vector<std::string>& args) {
+  for (const auto& a : args) {
+    if (!a.empty() && a[0] != '-') {
+      return true;
+    }
+  }
+  return false;
+}
+
+void WorkAreaForMonitor(HMONITOR monitor,
+                        int* out_x,
+                        int* out_y,
+                        int* out_w,
+                        int* out_h) {
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  RECT work{0, 0, 1920, 1080};
+  if (monitor && ::GetMonitorInfoW(monitor, &mi)) {
+    work = mi.rcWork;
+  }
+  *out_x = static_cast<int>(work.left);
+  *out_y = static_cast<int>(work.top);
+  *out_w = std::max(420, static_cast<int>(work.right - work.left));
+  *out_h = std::max(320, static_cast<int>(work.bottom - work.top));
+}
+
 void CenterOnCursorMonitor(double logical_w,
                            double logical_h,
                            int* out_x,
@@ -443,6 +469,44 @@ WindowLaunchPlan PrepareLaunchPlan(const std::vector<std::string>& args) {
     CenterOnCursorMonitor(
         1440.0, 900.0, &plan.x, &plan.y, &plan.width, &plan.height);
     plan.initial_bounds_applied = true;
+    return plan;
+  }
+
+  // 双击图片 / 带目标路径启动看图器时，直接以目标显示器工作区建窗作为常驻透明舞台，
+  // 避免打开首图、缩放、翻页时触发任何 OS 窗口尺寸重建闪烁。
+  if (HasLaunchTarget(args)) {
+    HMONITOR target_monitor = nullptr;
+    if (cfg.placement_remember && cfg.has_saved_x && cfg.has_saved_y &&
+        cfg.has_saved_w && cfg.has_saved_h) {
+      const POINT approx{
+          static_cast<LONG>(std::lround(cfg.saved_x + cfg.saved_w / 2.0)),
+          static_cast<LONG>(std::lround(cfg.saved_y + cfg.saved_h / 2.0)),
+      };
+      HMONITOR approx_mon =
+          ::MonitorFromPoint(approx, MONITOR_DEFAULTTONEAREST);
+      const UINT dpi =
+          approx_mon ? ::FlutterDesktopGetDpiForMonitor(approx_mon) : 96;
+      const double scale = static_cast<double>(dpi > 0 ? dpi : 96) / 96.0;
+      const int px = static_cast<int>(std::lround(cfg.saved_x * scale));
+      const int py = static_cast<int>(std::lround(cfg.saved_y * scale));
+      const int pw =
+          std::max(420, static_cast<int>(std::lround(cfg.saved_w * scale)));
+      const int ph =
+          std::max(320, static_cast<int>(std::lround(cfg.saved_h * scale)));
+      const POINT center{px + pw / 2, py + ph / 2};
+      target_monitor = ::MonitorFromPoint(center, MONITOR_DEFAULTTONULL);
+    }
+    if (!target_monitor) {
+      POINT cursor{};
+      if (!::GetCursorPos(&cursor)) {
+        cursor = {0, 0};
+      }
+      target_monitor = ::MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+    }
+    WorkAreaForMonitor(target_monitor, &plan.x, &plan.y, &plan.width,
+                       &plan.height);
+    plan.initial_bounds_applied = true;
+    plan.initial_stage_window = true;
     return plan;
   }
 

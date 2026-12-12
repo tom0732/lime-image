@@ -74,6 +74,8 @@ class _ViewerPageState extends State<ViewerPage>
     _titleTimer?.cancel();
     _cursorTimer?.cancel();
     _focus.dispose();
+    s.setDialogOpen(false);
+    s.setFileDragging(false);
     super.dispose();
   }
 
@@ -215,60 +217,69 @@ class _ViewerPageState extends State<ViewerPage>
   @override
   Future<bool> confirmDelete(String name) async {
     _dialogOpen = true;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(lt("删除文件")),
-        content: Text(
-          s.settings.deleteToTrash
-              ? lt("把「{0}」移到回收站？", [name])
-              : lt("永久删除「{0}」？此操作不可撤销。", [name]),
+    s.setDialogOpen(true);
+    try {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(lt("删除文件")),
+          content: Text(
+            s.settings.deleteToTrash
+                ? lt("把「{0}」移到回收站？", [name])
+                : lt("永久删除「{0}」？此操作不可撤销。", [name]),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(lt("取消")),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(lt("删除")),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(lt("取消")),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(lt("删除")),
-          ),
-        ],
-      ),
-    );
-    _dialogOpen = false;
-    return ok ?? false;
+      );
+      return ok ?? false;
+    } finally {
+      _dialogOpen = false;
+      s.setDialogOpen(false);
+    }
   }
 
   @override
   Future<String?> promptRename(String currentName) async {
     final controller = TextEditingController(text: currentName);
     _dialogOpen = true;
-    final result = await showDialog<String>(
-      context: context,
-      builder: (ctx) => ImeScope(
-        child: AlertDialog(
-          title: Text(lt("重命名")),
-          content: TextField(
-            controller: controller,
-            autofocus: true,
-            onSubmitted: (v) => Navigator.pop(ctx, v),
+    s.setDialogOpen(true);
+    try {
+      return await showDialog<String>(
+        context: context,
+        builder: (ctx) => ImeScope(
+          child: AlertDialog(
+            title: Text(lt("重命名")),
+            content: TextField(
+              controller: controller,
+              autofocus: true,
+              onSubmitted: (v) => Navigator.pop(ctx, v),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: Text(lt("取消")),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, controller.text),
+                child: Text(lt("确定")),
+              ),
+            ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: Text(lt("取消")),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.pop(ctx, controller.text),
-              child: Text(lt("确定")),
-            ),
-          ],
         ),
-      ),
-    );
-    _dialogOpen = false;
-    return result;
+      );
+    } finally {
+      _dialogOpen = false;
+      s.setDialogOpen(false);
+    }
   }
 
   void _setSettingsOpen(bool open) {
@@ -290,13 +301,18 @@ class _ViewerPageState extends State<ViewerPage>
   @override
   void showHelp() async {
     _dialogOpen = true;
+    s.setDialogOpen(true);
     if (!_showSettings) s.setSettingsModalOpen(true);
-    await showDialog(
-      context: context,
-      builder: (_) => HelpSheet(state: s),
-    );
-    _dialogOpen = false;
-    if (!_showSettings) s.setSettingsModalOpen(false);
+    try {
+      await showDialog(
+        context: context,
+        builder: (_) => HelpSheet(state: s),
+      );
+    } finally {
+      _dialogOpen = false;
+      s.setDialogOpen(false);
+      if (!_showSettings) s.setSettingsModalOpen(false);
+    }
   }
 
   // —— 构建 ——
@@ -304,184 +320,201 @@ class _ViewerPageState extends State<ViewerPage>
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final hasImage = s.image != null;
+    if (!hasImage && s.startupStagePending && s.error == null) {
+      return Focus(
+        focusNode: _focus,
+        autofocus: true,
+        child: const SizedBox.expand(),
+      );
+    }
     final titleVisible =
         !hasImage || !s.settings.titleBarAutoHide || _titleVisible;
+
+    final shell = MouseRegion(
+      cursor: _cursorHidden
+          ? SystemMouseCursors.none
+          : SystemMouseCursors.basic,
+      onEnter: _onMouseMove,
+      onHover: _onMouseMove,
+      onExit: (_) {
+        if (_titleVisible) _scheduleTitleHide();
+        _cursorTimer?.cancel();
+        if (_cursorHidden) setState(() => _cursorHidden = false);
+      },
+      child: DropTarget(
+        onDragEntered: (_) {
+          s.setFileDragging(true);
+          setState(() => _dragging = true);
+        },
+        onDragExited: (_) {
+          s.setFileDragging(false);
+          setState(() => _dragging = false);
+        },
+        onDragDone: (detail) async {
+          s.setFileDragging(false);
+          setState(() => _dragging = false);
+          if (detail.files.isEmpty) return;
+          await s.open(detail.files.first.path);
+          _focus.requestFocus();
+        },
+        child: Stack(
+          children: [
+            Column(
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: ClipRect(
+                          child: Stack(
+                            children: [
+                              Positioned.fill(child: _content()),
+                              if (s.loading)
+                                const Positioned(
+                                  right: 12,
+                                  bottom: 12,
+                                  child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  ),
+                                ),
+                              if (s.error != null) _errorBox(),
+                              if (s.showStatusPanel &&
+                                  hasImage &&
+                                  !_showSettings &&
+                                  !s.showGrid)
+                                _statusPanelSlot(),
+                              Positioned.fill(
+                                child: ValueListenableBuilder<String?>(
+                                  valueListenable: s.hudNotifier,
+                                  builder: (_, msg, _) => Hud(message: msg),
+                                ),
+                              ),
+                              if (_dragging)
+                                Positioned.fill(
+                                  child: IgnorePointer(
+                                    child: Container(
+                                      color: scheme.primary.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                      child: Center(
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 18,
+                                            vertical: 10,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: scheme.primary,
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                          ),
+                                          child: Text(
+                                            lt("松手打开图片"),
+                                            style: TextStyle(
+                                              color: scheme.onPrimary,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (s.showGrid)
+                                Positioned.fill(child: GridOverview(state: s)),
+                              if (_showSettings)
+                                Positioned.fill(
+                                  child: ColoredBox(
+                                    color: Colors.black.withValues(alpha: 0.45),
+                                    child: Center(
+                                      child: Padding(
+                                        padding: EdgeInsets.fromLTRB(
+                                          20,
+                                          s.settings.titleBarHeight + 14,
+                                          20,
+                                          20,
+                                        ),
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 760,
+                                            maxHeight: 650,
+                                          ),
+                                          child: DecoratedBox(
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                    s.settings.cornerRadius + 2,
+                                                  ),
+                                              border: Border.all(
+                                                color: scheme.outlineVariant,
+                                              ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black
+                                                      .withValues(alpha: 0.35),
+                                                  blurRadius: 28,
+                                                  offset: const Offset(0, 10),
+                                                ),
+                                              ],
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                    s.settings.cornerRadius + 2,
+                                                  ),
+                                              child: SettingsPage(
+                                                state: s,
+                                                onClose: () =>
+                                                    _setSettingsOpen(false),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (s.showFilmstrip && s.folder.count > 0 && !_showSettings)
+                  Filmstrip(state: s),
+              ],
+            ),
+            // 标题栏浮在最上层，横跨整个窗口宽度；空载启动时默认深色可见。
+            Positioned(
+              left: 0,
+              right: 0,
+              top: 0,
+              child: TitleBar(
+                state: s,
+                visible: titleVisible,
+                forceDark: !hasImage,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
 
     return Focus(
       focusNode: _focus,
       autofocus: true,
-      child: MouseRegion(
-        cursor: _cursorHidden
-            ? SystemMouseCursors.none
-            : SystemMouseCursors.basic,
-        onEnter: _onMouseMove,
-        onHover: _onMouseMove,
-        onExit: (_) {
-          if (_titleVisible) _scheduleTitleHide();
-          _cursorTimer?.cancel();
-          if (_cursorHidden) setState(() => _cursorHidden = false);
+      child: ValueListenableBuilder<Rect?>(
+        valueListenable: s.stageRectNotifier,
+        child: shell,
+        builder: (context, stageRect, child) {
+          if (stageRect == null) return child!;
+          return Stack(
+            children: [Positioned.fromRect(rect: stageRect, child: child!)],
+          );
         },
-        child: DropTarget(
-          onDragEntered: (_) => setState(() => _dragging = true),
-          onDragExited: (_) => setState(() => _dragging = false),
-          onDragDone: (detail) async {
-            setState(() => _dragging = false);
-            if (detail.files.isEmpty) return;
-            await s.open(detail.files.first.path);
-            _focus.requestFocus();
-          },
-          child: Stack(
-            children: [
-              Column(
-                children: [
-                  Expanded(
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: ClipRect(
-                            child: Stack(
-                              children: [
-                                Positioned.fill(child: _content()),
-                                if (s.loading)
-                                  const Positioned(
-                                    right: 12,
-                                    bottom: 12,
-                                    child: SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    ),
-                                  ),
-                                if (s.error != null) _errorBox(),
-                                if (s.showStatusPanel &&
-                                    hasImage &&
-                                    !_showSettings &&
-                                    !s.showGrid)
-                                  _statusPanelSlot(),
-                                Positioned.fill(
-                                  child: ValueListenableBuilder<String?>(
-                                    valueListenable: s.hudNotifier,
-                                    builder: (_, msg, _) => Hud(message: msg),
-                                  ),
-                                ),
-                                if (_dragging)
-                                  Positioned.fill(
-                                    child: IgnorePointer(
-                                      child: Container(
-                                        color: scheme.primary.withValues(
-                                          alpha: 0.12,
-                                        ),
-                                        child: Center(
-                                          child: Container(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 18,
-                                              vertical: 10,
-                                            ),
-                                            decoration: BoxDecoration(
-                                              color: scheme.primary,
-                                              borderRadius:
-                                                  BorderRadius.circular(8),
-                                            ),
-                                            child: Text(
-                                              lt("松手打开图片"),
-                                              style: TextStyle(
-                                                color: scheme.onPrimary,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                if (s.showGrid)
-                                  Positioned.fill(
-                                    child: GridOverview(state: s),
-                                  ),
-                                if (_showSettings)
-                                  Positioned.fill(
-                                    child: ColoredBox(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.45,
-                                      ),
-                                      child: Center(
-                                        child: Padding(
-                                          padding: EdgeInsets.fromLTRB(
-                                            20,
-                                            s.settings.titleBarHeight + 14,
-                                            20,
-                                            20,
-                                          ),
-                                          child: ConstrainedBox(
-                                            constraints: const BoxConstraints(
-                                              maxWidth: 760,
-                                              maxHeight: 650,
-                                            ),
-                                            child: DecoratedBox(
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(
-                                                      s.settings.cornerRadius +
-                                                          2,
-                                                    ),
-                                                border: Border.all(
-                                                  color: scheme.outlineVariant,
-                                                ),
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: Colors.black
-                                                        .withValues(
-                                                          alpha: 0.35,
-                                                        ),
-                                                    blurRadius: 28,
-                                                    offset: const Offset(0, 10),
-                                                  ),
-                                                ],
-                                              ),
-                                              child: ClipRRect(
-                                                borderRadius:
-                                                    BorderRadius.circular(
-                                                      s.settings.cornerRadius +
-                                                          2,
-                                                    ),
-                                                child: SettingsPage(
-                                                  state: s,
-                                                  onClose: () =>
-                                                      _setSettingsOpen(false),
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (s.showFilmstrip && s.folder.count > 0 && !_showSettings)
-                    Filmstrip(state: s),
-                ],
-              ),
-              // 标题栏浮在最上层，横跨整个窗口宽度；空载启动时默认深色可见。
-              Positioned(
-                left: 0,
-                right: 0,
-                top: 0,
-                child: TitleBar(
-                  state: s,
-                  visible: titleVisible,
-                  forceDark: !hasImage,
-                ),
-              ),
-            ],
-          ),
-        ),
       ),
     );
   }

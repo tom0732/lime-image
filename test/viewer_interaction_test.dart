@@ -493,6 +493,7 @@ void main() {
   testWidgets(
     'ImageCanvas smooth wheel & key zoom eases without rebuild and settles window after shrink',
     (tester) async {
+      PlatformOps.disableNativeStageForTest = true;
       final settingsService = _TestSettingsService();
       settingsService.settings
         ..smoothZoom = true
@@ -613,6 +614,7 @@ void main() {
   testWidgets(
     'syncViewportBeforeBuild compensates window origin in the same build frame',
     (tester) async {
+      PlatformOps.disableNativeStageForTest = true;
       const wmChannel = MethodChannel('window_manager');
       final pendingBounds = <Completer<Object?>>[];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -809,6 +811,7 @@ void main() {
   testWidgets(
     'clickPageAnchor supports window-follow (Plan A), cursor-snap (Plan C) and none',
     (tester) async {
+      PlatformOps.disableNativeStageForTest = true;
       const wmChannel = MethodChannel('window_manager');
       const platformChannel = MethodChannel('limeimage/platform');
       final snapCalls = <Offset>[];
@@ -1009,6 +1012,313 @@ void main() {
       expect(folder.index, 1);
       expect(state.windowBounds, smallCentered);
       expect(snapCalls, hasLength(1));
+    },
+  );
+
+  testWidgets(
+    'Windows Stage Mode zooms in and out with zero OS setBounds calls and updates hit region',
+    (tester) async {
+      tester.view.physicalSize = const Size(1920, 1040);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const wmChannel = MethodChannel('window_manager');
+      final wmBoundsCalls = <MethodCall>[];
+      final regionCalls = <Map<String, Object?>>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(wmChannel, (call) async {
+            if (call.method == 'setBounds' ||
+                call.method == 'setSize' ||
+                call.method == 'setPosition') {
+              wmBoundsCalls.add(call);
+            }
+            return null;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (call) async {
+            if (call.method == 'setStageInputRegion') {
+              regionCalls.add((call.arguments as Map).cast<String, Object?>());
+            }
+            return null;
+          });
+      PlatformOps.forceNativeStageForTest = true;
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(wmChannel, null);
+      });
+
+      final settingsService = _TestSettingsService();
+      settingsService.settings
+        ..smoothZoom = true
+        ..zoomAnimMs = 120
+        ..zoomStep = 1.15;
+      settingsService.settings.mouseFor(ViewMode.originalSize).wheel =
+          WheelAction.zoom;
+      final img = _makeDecoded(800, 600);
+      const workArea = Rect.fromLTWH(0, 0, 1920, 1040);
+      const initialStage = Rect.fromLTWH(560, 220, 800, 600);
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: FolderService(settingsService.settings),
+              images: _FakeImages(),
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.originalSize
+            ..image = img
+            ..viewport = initialStage.size;
+      state.tr
+        ..scale = 1.0
+        ..offset = Offset.zero;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: initialStage,
+        hostWindowBounds: workArea,
+      );
+      addTearDown(() {
+        state.dispose();
+        settingsService.dispose();
+        img.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: workArea.width,
+            height: workArea.height,
+            child: ViewerPage(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(state.isStageMode, isTrue);
+      expect(state.stageRectNotifier.value, initialStage);
+      expect(wmBoundsCalls, isEmpty);
+
+      var rebuildCount = 0;
+      state.addListener(() => rebuildCount++);
+
+      // 1. 滚轮放大两格：开始前、动画中、停手后均 0 次 OS setBounds，动画热路径 0 次整树重建
+      const screenFocal = Offset(560 + 320, 220 + 240);
+      for (var i = 0; i < 2; i++) {
+        await tester.sendEventToBinding(
+          const PointerScrollEvent(
+            position: screenFocal,
+            scrollDelta: Offset(0, -120),
+          ),
+        );
+      }
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(wmBoundsCalls, isEmpty);
+      expect(rebuildCount, 0);
+      expect(state.windowBounds!.width, greaterThan(initialStage.width));
+
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(wmBoundsCalls, isEmpty);
+      final grown = state.windowBounds!;
+      expect(grown.width, greaterThan(initialStage.width));
+      expect(grown.height, greaterThan(initialStage.height));
+      expect(state.stageRectNotifier.value, grown);
+      expect(regionCalls, isNotEmpty);
+      expect(regionCalls.last['enabled'], isTrue);
+      expect(regionCalls.last['captureAll'], isFalse);
+      expect((regionCalls.last['width']! as num).toDouble(), grown.width);
+      expect((regionCalls.last['height']! as num).toDouble(), grown.height);
+
+      // 2. 快捷键缩小：同样 0 次 OS setBounds、实时收紧虚拟舞台与穿透热区
+      await state.invoke(AppAction.zoomOut);
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await tester.pump(const Duration(milliseconds: 600));
+
+      expect(wmBoundsCalls, isEmpty);
+      final shrunk = state.windowBounds!;
+      expect(shrunk.width, lessThan(grown.width));
+      expect(shrunk.height, lessThan(grown.height));
+      expect(state.stageRectNotifier.value, shrunk);
+      expect((regionCalls.last['width']! as num).toDouble(), shrunk.width);
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
+
+  testWidgets(
+    'Windows Stage Mode drags virtual stage, toggles captureAll, and snaps cursor in host coordinates',
+    (tester) async {
+      tester.view.physicalSize = const Size(1920, 1040);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const wmChannel = MethodChannel('window_manager');
+      final wmBoundsCalls = <MethodCall>[];
+      final regionCalls = <Map<String, Object?>>[];
+      final snapCalls = <Offset>[];
+      var nativeDragCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(wmChannel, (call) async {
+            if (call.method == 'setBounds' ||
+                call.method == 'setSize' ||
+                call.method == 'setPosition') {
+              wmBoundsCalls.add(call);
+            }
+            return null;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (call) async {
+            if (call.method == 'setStageInputRegion') {
+              regionCalls.add((call.arguments as Map).cast<String, Object?>());
+            } else if (call.method == 'beginWindowDrag') {
+              nativeDragCalls++;
+              return true;
+            } else if (call.method == 'moveCursorToWindowLocal') {
+              final args = (call.arguments as Map).cast<String, Object?>();
+              snapCalls.add(
+                Offset(
+                  (args['x']! as num).toDouble(),
+                  (args['y']! as num).toDouble(),
+                ),
+              );
+              return true;
+            }
+            return null;
+          });
+      PlatformOps.forceNativeStageForTest = true;
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(wmChannel, null);
+      });
+
+      final settingsService = _TestSettingsService();
+      settingsService.settings
+        ..titleBarAutoHide = true
+        ..titleBarHeight = 34
+        ..clickPageAnchor = ClickPageAnchor.cursorFollowWindow;
+      settingsService.settings.mouseFor(ViewMode.originalSize).leftClick =
+          ClickAction.leftRightPage;
+
+      final imgBig = _makeDecoded(1600, 900);
+      final imgSmall = _makeDecoded(420, 320);
+      final folder = FolderService(settingsService.settings)
+        ..entries = [FileEntry('big.png'), FileEntry('small.png')]
+        ..index = 0;
+      final images = _FakeImages({'big.png': imgBig, 'small.png': imgSmall});
+      const workArea = Rect.fromLTWH(0, 0, 1920, 1040);
+      const bigStage = Rect.fromLTWH(160, 70, 1600, 900);
+
+      // 1. 双击图片冷启动待加载首图期间不显示纯黑 EmptyState
+      final bootFolder = FolderService(settingsService.settings);
+      final booting = ViewerState(
+        settingsService: settingsService,
+        folder: bootFolder,
+        images: _FakeImages(),
+        marks: _Marks(),
+        initialStageWindow: true,
+      );
+      addTearDown(() {
+        booting.dispose();
+        bootFolder.dispose();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: workArea.width,
+            height: workArea.height,
+            child: ViewerPage(state: booting),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(EmptyState), findsNothing);
+
+      // 2. 虚拟舞台拖窗：直接平移 stageRect，不调用原生 beginWindowDrag 或 setBounds
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: folder,
+              images: images,
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.originalSize
+            ..image = imgBig
+            ..viewport = bigStage.size;
+      state.tr
+        ..scale = 1.0
+        ..offset = Offset.zero;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: bigStage,
+        hostWindowBounds: workArea,
+      );
+      addTearDown(() {
+        state.dispose();
+        folder.dispose();
+        settingsService.dispose();
+        imgBig.dispose();
+        imgSmall.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: workArea.width,
+            height: workArea.height,
+            child: ViewerPage(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final drag = await tester.startGesture(
+        const Offset(500, 400),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      expect(regionCalls.last['captureAll'], isTrue);
+      await drag.moveBy(const Offset(40, 25));
+      await tester.pump();
+      expect(state.windowBounds, bigStage.shift(const Offset(40, 25)));
+      expect(nativeDragCalls, 0);
+      expect(wmBoundsCalls, isEmpty);
+      await drag.up();
+      await tester.pump();
+      expect(regionCalls.last['captureAll'], isFalse);
+
+      // 3. 右键菜单与对话框打开时强制关闭穿透
+      state.setContextMenuOpen(true);
+      expect(regionCalls.last['captureAll'], isTrue);
+      state.setContextMenuOpen(false);
+      expect(regionCalls.last['captureAll'], isFalse);
+      state.setDialogOpen(true);
+      expect(regionCalls.last['captureAll'], isTrue);
+      state.setDialogOpen(false);
+      expect(regionCalls.last['captureAll'], isFalse);
+
+      // 4. Stage Mode 下方案 C 光标吸附按 OS 工作区客户区坐标换算
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: bigStage,
+        hostWindowBounds: workArea,
+      );
+      state.handleLeftClick(const Offset(1240, 450), bigStage.size);
+      await tester.pump();
+      await tester.pump();
+      expect(folder.index, 1);
+      expect(wmBoundsCalls, isEmpty);
+      expect(state.windowBounds, const Rect.fromLTWH(750, 360, 420, 320));
+      expect(snapCalls, hasLength(1));
+      expect(snapCalls.single.dx, closeTo(750 + 420 - 48, 1e-6));
+      expect(snapCalls.single.dy, closeTo(520, 1e-6));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
     },
   );
 }

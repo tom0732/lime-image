@@ -47,6 +47,13 @@ class FlutterWindow : public Win32Window {
   bool MoveCursorToWindowLocal(double local_x, double local_y,
                                double max_drift_dip);
 
+  // 常驻工作区舞台模式：同步可交互区域，鼠标移出图片后动态切换穿透。
+  void UpdateStageInputRegion(bool enabled, bool capture_all, bool has_rect,
+                              double left_dip, double top_dip, double width_dip,
+                              double height_dip);
+  void RefreshClickThrough();
+  void SetClickThrough(bool enabled);
+
   bool IsGrabbingCursorActive() const {
     return grabbing_cursor_ || window_dragging_;
   }
@@ -78,6 +85,19 @@ class FlutterWindow : public Win32Window {
   RECT drag_start_window_rect_ = {0, 0, 0, 0};
   POINT last_click_cursor_ = {0, 0};
   bool has_last_click_cursor_ = false;
+
+  // 常驻工作区透明舞台的交互热区与动态点击穿透状态。
+  static constexpr UINT_PTR kStageHitTestTimerId = 1001;
+  static constexpr UINT kStageHitTestIntervalMs = 16;
+  bool stage_mode_enabled_ = false;
+  bool stage_capture_all_ = false;
+  bool has_stage_rect_ = false;
+  double stage_left_dip_ = 0.0;
+  double stage_top_dip_ = 0.0;
+  double stage_width_dip_ = 0.0;
+  double stage_height_dip_ = 0.0;
+  bool stage_timer_active_ = false;
+  bool click_through_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

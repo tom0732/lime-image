@@ -18,6 +18,7 @@ void main() {
     final info = await PlatformOps.getBootstrapInfo();
     expect(info.nativeSingleInstance, isFalse);
     expect(info.initialBoundsApplied, isFalse);
+    expect(info.initialStageWindow, isFalse);
   });
 
   test('getBootstrapInfo parses native bootstrap flags on Windows', () async {
@@ -28,6 +29,7 @@ void main() {
             return <String, Object>{
               'nativeSingleInstance': true,
               'initialBoundsApplied': true,
+              'initialStageWindow': true,
             };
           }
           return null;
@@ -36,6 +38,7 @@ void main() {
     final info = await PlatformOps.getBootstrapInfo();
     expect(info.nativeSingleInstance, isTrue);
     expect(info.initialBoundsApplied, isTrue);
+    expect(info.initialStageWindow, isTrue);
   });
 
   test('initChannel consumes pending files from native bootstrap', () async {

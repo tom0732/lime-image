@@ -27,6 +27,9 @@ namespace {
 #ifndef DWMWA_COLOR_NONE
 #define DWMWA_COLOR_NONE 0xFFFFFFFE
 #endif
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
 
 enum AccentState : DWORD {
   ACCENT_DISABLED = 0,
@@ -132,6 +135,45 @@ bool ReadEncodableDouble(const flutter::EncodableMap& map, const char* key,
   return false;
 }
 
+bool ReadEncodableBool(const flutter::EncodableMap& map, const char* key,
+                       bool* out) {
+  auto it = map.find(flutter::EncodableValue(key));
+  if (it == map.end()) return false;
+  if (const auto* b = std::get_if<bool>(&it->second)) {
+    *out = *b;
+    return true;
+  }
+  return false;
+}
+
+bool IsPointCoveredAbove(HWND self, POINT screen_pt) {
+  for (HWND cur = ::GetWindow(self, GW_HWNDPREV); cur != nullptr;
+       cur = ::GetWindow(cur, GW_HWNDPREV)) {
+    if (!::IsWindowVisible(cur) || ::IsIconic(cur)) {
+      continue;
+    }
+    if (::GetAncestor(cur, GA_ROOTOWNER) == self) {
+      continue;
+    }
+    const LONG_PTR ex = ::GetWindowLongPtr(cur, GWL_EXSTYLE);
+    if ((ex & WS_EX_TRANSPARENT) && (ex & WS_EX_LAYERED)) {
+      continue;
+    }
+    DWORD cloaked = 0;
+    if (SUCCEEDED(::DwmGetWindowAttribute(cur, DWMWA_CLOAKED, &cloaked,
+                                          sizeof(cloaked))) &&
+        cloaked != 0) {
+      continue;
+    }
+    RECT rect{};
+    if (::GetWindowRect(cur, &rect) && rect.right > rect.left &&
+        rect.bottom > rect.top && ::PtInRect(&rect, screen_pt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(
@@ -207,6 +249,29 @@ bool FlutterWindow::OnCreate() {
             }
           }
           result->Success(flutter::EncodableValue(moved));
+        } else if (call.method_name() == "setStageInputRegion") {
+          bool enabled = false;
+          bool capture_all = false;
+          double x = 0.0;
+          double y = 0.0;
+          double width = 0.0;
+          double height = 0.0;
+          bool has_rect = false;
+          if (const auto* args =
+                  std::get_if<flutter::EncodableMap>(call.arguments())) {
+            ReadEncodableBool(*args, "enabled", &enabled);
+            ReadEncodableBool(*args, "captureAll", &capture_all);
+            if (ReadEncodableDouble(*args, "x", &x) &&
+                ReadEncodableDouble(*args, "y", &y) &&
+                ReadEncodableDouble(*args, "width", &width) &&
+                ReadEncodableDouble(*args, "height", &height) &&
+                width > 0.0 && height > 0.0) {
+              has_rect = true;
+            }
+          }
+          UpdateStageInputRegion(enabled, capture_all, has_rect, x, y, width,
+                                 height);
+          result->Success();
         } else if (call.method_name() == "consumePendingFiles") {
           dart_channel_ready_ = true;
           flutter::EncodableList list;
@@ -222,6 +287,8 @@ bool FlutterWindow::OnCreate() {
               flutter::EncodableValue(launch_plan_.native_single_instance);
           info[flutter::EncodableValue("initialBoundsApplied")] =
               flutter::EncodableValue(launch_plan_.initial_bounds_applied);
+          info[flutter::EncodableValue("initialStageWindow")] =
+              flutter::EncodableValue(launch_plan_.initial_stage_window);
           result->Success(flutter::EncodableValue(std::move(info)));
         } else {
           result->NotImplemented();
@@ -247,6 +314,16 @@ bool FlutterWindow::OnCreate() {
 void FlutterWindow::OnDestroy() {
   window_dragging_ = false;
   grabbing_cursor_ = false;
+  stage_mode_enabled_ = false;
+  stage_capture_all_ = false;
+  has_stage_rect_ = false;
+  if (HWND hwnd = GetHandle()) {
+    if (stage_timer_active_) {
+      ::KillTimer(hwnd, kStageHitTestTimerId);
+      stage_timer_active_ = false;
+    }
+  }
+  click_through_ = false;
   if (flutter_view_hwnd_) {
     ::RemoveWindowSubclass(flutter_view_hwnd_, FlutterWindow::ResizeChildProc,
                            1);
@@ -276,6 +353,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
       auto incoming = lime_bootstrap::DecodeCopyDataArgs(cds);
       // 仅当窗口已显示时才在原生侧立刻恢复置前，避免在 Batch 初始化居中前闪现。
       if (::IsWindowVisible(hwnd)) {
+        SetClickThrough(false);
         if (::IsIconic(hwnd)) {
           ::ShowWindow(hwnd, SW_RESTORE);
         }
@@ -333,7 +411,12 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
-  if (message == WM_NCHITTEST) {
+  if (message == WM_TIMER && wparam == kStageHitTestTimerId) {
+    RefreshClickThrough();
+    return 0;
+  }
+
+  if (message == WM_NCHITTEST && !stage_mode_enabled_) {
     const LRESULT hit = ResizeHitTest(hwnd, lparam);
     if (hit != HTCLIENT) return hit;
   }
@@ -386,6 +469,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     if (::GetCursorPos(&last_click_cursor_)) {
       has_last_click_cursor_ = true;
     }
+  }
+
+  if (stage_mode_enabled_ &&
+      (message == WM_ACTIVATE || message == WM_SHOWWINDOW)) {
+    RefreshClickThrough();
   }
 
   // Give Flutter, including plugins, an opportunity to handle window messages.
@@ -606,16 +694,119 @@ bool FlutterWindow::MoveCursorToWindowLocal(double local_x, double local_y,
   return true;
 }
 
+void FlutterWindow::UpdateStageInputRegion(bool enabled, bool capture_all,
+                                           bool has_rect, double left_dip,
+                                           double top_dip, double width_dip,
+                                           double height_dip) {
+  if (launch_plan_.role != lime_bootstrap::AppRole::kViewer) {
+    return;
+  }
+  HWND hwnd = GetHandle();
+  stage_mode_enabled_ = enabled;
+  stage_capture_all_ = capture_all;
+  has_stage_rect_ = has_rect;
+  if (has_rect) {
+    stage_left_dip_ = left_dip;
+    stage_top_dip_ = top_dip;
+    stage_width_dip_ = width_dip;
+    stage_height_dip_ = height_dip;
+  }
+  if (!enabled) {
+    if (hwnd && stage_timer_active_) {
+      ::KillTimer(hwnd, kStageHitTestTimerId);
+      stage_timer_active_ = false;
+    }
+    SetClickThrough(false);
+    return;
+  }
+  if (hwnd && !stage_timer_active_) {
+    if (::SetTimer(hwnd, kStageHitTestTimerId, kStageHitTestIntervalMs,
+                   nullptr) != 0) {
+      stage_timer_active_ = true;
+    }
+  }
+  RefreshClickThrough();
+}
+
+void FlutterWindow::RefreshClickThrough() {
+  HWND hwnd = GetHandle();
+  if (!hwnd || launch_plan_.role != lime_bootstrap::AppRole::kViewer) {
+    return;
+  }
+  if (!stage_mode_enabled_ || stage_capture_all_ || !has_stage_rect_ ||
+      window_dragging_ || ::IsIconic(hwnd) || ::IsZoomed(hwnd) ||
+      !::IsWindowVisible(hwnd)) {
+    SetClickThrough(false);
+    return;
+  }
+  if (::GetCapture() == hwnd ||
+      (flutter_view_hwnd_ && ::GetCapture() == flutter_view_hwnd_)) {
+    SetClickThrough(false);
+    return;
+  }
+  POINT pt = {0, 0};
+  if (!::GetCursorPos(&pt)) {
+    return;
+  }
+  if (IsPointCoveredAbove(hwnd, pt)) {
+    SetClickThrough(true);
+    return;
+  }
+  POINT client_pt = pt;
+  if (!::ScreenToClient(hwnd, &client_pt)) {
+    return;
+  }
+  const UINT raw_dpi = ::GetDpiForWindow(hwnd);
+  const double scale =
+      (raw_dpi > 0 ? static_cast<double>(raw_dpi) : 96.0) / 96.0;
+  constexpr int kPadPx = 2;
+  const int left =
+      static_cast<int>(std::floor(stage_left_dip_ * scale)) - kPadPx;
+  const int top = static_cast<int>(std::floor(stage_top_dip_ * scale)) - kPadPx;
+  const int right =
+      static_cast<int>(std::ceil((stage_left_dip_ + stage_width_dip_) * scale)) +
+      kPadPx;
+  const int bottom =
+      static_cast<int>(std::ceil((stage_top_dip_ + stage_height_dip_) * scale)) +
+      kPadPx;
+  const bool inside = client_pt.x >= left && client_pt.x < right &&
+                      client_pt.y >= top && client_pt.y < bottom;
+  SetClickThrough(!inside);
+}
+
+void FlutterWindow::SetClickThrough(bool enabled) {
+  if (click_through_ == enabled) {
+    return;
+  }
+  HWND hwnd = GetHandle();
+  if (!hwnd) {
+    click_through_ = false;
+    return;
+  }
+  LONG_PTR ex = ::GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+  if (enabled) {
+    ex |= (WS_EX_TRANSPARENT | WS_EX_LAYERED);
+  } else {
+    ex &= ~(WS_EX_TRANSPARENT | WS_EX_LAYERED);
+  }
+  ::SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex);
+  click_through_ = enabled;
+}
+
 // static
 LRESULT CALLBACK FlutterWindow::ResizeChildProc(HWND hwnd, UINT message,
                                                 WPARAM wparam, LPARAM lparam,
                                                 UINT_PTR id,
                                                 DWORD_PTR reference) {
   auto* self = reinterpret_cast<FlutterWindow*>(reference);
-  if (message == WM_NCHITTEST && self && self->GetHandle() &&
-      ResizeHitTest(self->GetHandle(), lparam) != HTCLIENT) {
+  if (message == WM_NCHITTEST && self && !self->stage_mode_enabled_ &&
+      self->GetHandle() && ResizeHitTest(self->GetHandle(), lparam) != HTCLIENT) {
     // Let the parent handle the native sizing loop, not Flutter gestures.
     return HTTRANSPARENT;
+  }
+  if (message == WM_MOUSEMOVE && self && self->stage_mode_enabled_ &&
+      !self->click_through_) {
+    self->RefreshClickThrough();
   }
   if (message == WM_SETCURSOR && self && self->IsGrabbingCursorActive()) {
     self->ApplyGrabbingCursor();

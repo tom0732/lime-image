@@ -68,9 +68,12 @@ class _StripCanvasState extends State<_StripCanvas> {
   bool _primaryDown = false;
   bool _primaryMoved = false;
   bool _primaryDownMenuWasOpen = false;
+  bool _stageWindowDragging = false;
   _StripDragMode _dragMode = _StripDragMode.none;
   Offset _downLocal = Offset.zero;
   Offset _primaryDownPos = Offset.zero;
+  Offset _stageDragStartGlobal = Offset.zero;
+  Rect? _stageDragStartBounds;
   Size _lastSyncedStripSize = Size.zero;
   StreamSubscription<void>? _dragEndSub;
   Timer? _syncTimer;
@@ -152,6 +155,17 @@ class _StripCanvasState extends State<_StripCanvas> {
       _zoomTicker.stop();
       _lastZoomTick = Duration.zero;
       _stripZoomSettleTimer?.cancel();
+      if (s.isStageMode) {
+        _stripZoomAnimating = false;
+        if (_pages.isNotEmpty && _baseWidth > 0) {
+          final totalW = _baseWidth * s.stripZoom;
+          final totalH = (_pages.last.top + _pages.last.height) * s.stripZoom;
+          final finalSize = Size(totalW, totalH);
+          _lastSyncedStripSize = finalSize;
+          s.settleStripSmoothZoomWindow(finalSize);
+        }
+        return;
+      }
       _stripZoomSettleTimer = Timer(const Duration(milliseconds: 500), () {
         if (!mounted) return;
         _stripZoomAnimating = false;
@@ -202,6 +216,11 @@ class _StripCanvasState extends State<_StripCanvas> {
     _syncTimer?.cancel();
     _stripZoomSettleTimer?.cancel();
     _dragEndSub?.cancel();
+    if (_stageWindowDragging) {
+      _stageWindowDragging = false;
+      s.endStageDrag();
+    }
+    s.setStagePointerCaptured(false);
     if (_pressingHand) {
       unawaited(PlatformOps.setGrabbingCursor(false));
     }
@@ -596,7 +615,13 @@ class _StripCanvasState extends State<_StripCanvas> {
                       canMoveWindow &&
                       (altPressed || !canPan || panBtn != DragButton.left);
                   _downLocal = e.localPosition;
+                  _stageDragStartGlobal = e.position;
+                  _stageDragStartBounds = s.windowBounds;
                   _nativeWindowDragging = false;
+                  _stageWindowDragging = false;
+                  if (s.isStageMode) {
+                    s.setStagePointerCaptured(true);
+                  }
                   if (wantMoveWindow) {
                     _dragMode = _StripDragMode.moveWindow;
                     _setPressingHand(true);
@@ -615,8 +640,27 @@ class _StripCanvasState extends State<_StripCanvas> {
                   }
                   if (_dragMode == _StripDragMode.moveWindow) {
                     if (_nativeWindowDragging) return;
-                    if ((e.localPosition - _downLocal).distance < 2.0) return;
+                    if (!_stageWindowDragging &&
+                        (e.localPosition - _downLocal).distance < 2.0) {
+                      return;
+                    }
                     _primaryMoved = true;
+                    if (s.isStageMode) {
+                      if (!_stageWindowDragging) {
+                        _stageWindowDragging = true;
+                        _stageDragStartBounds = s.windowBounds;
+                        s.beginStageDrag();
+                      }
+                      final startBounds = _stageDragStartBounds;
+                      if (startBounds != null) {
+                        s.dragStageTo(
+                          startBounds,
+                          e.position - _stageDragStartGlobal,
+                          cursorInHost: e.position,
+                        );
+                      }
+                      return;
+                    }
                     if (s.zoomSessionActive &&
                         _pages.isNotEmpty &&
                         _baseWidth > 0) {
@@ -634,10 +678,12 @@ class _StripCanvasState extends State<_StripCanvas> {
                   }
                 },
                 onPointerUp: (e) {
+                  final wasStageDrag = _stageWindowDragging;
                   final isPrimaryClick =
                       _primaryDown &&
                       !_primaryMoved &&
                       !_nativeWindowDragging &&
+                      !wasStageDrag &&
                       !_primaryDownMenuWasOpen &&
                       (e.localPosition - _primaryDownPos).distance < 4.0;
                   _primaryDown = false;
@@ -645,6 +691,10 @@ class _StripCanvasState extends State<_StripCanvas> {
                   _primaryDownMenuWasOpen = false;
                   _dragMode = _StripDragMode.none;
                   _nativeWindowDragging = false;
+                  _stageWindowDragging = false;
+                  _stageDragStartBounds = null;
+                  if (wasStageDrag) s.endStageDrag();
+                  s.setStagePointerCaptured(false);
                   if (_pressingHand) _setPressingHand(false);
                   if (isPrimaryClick &&
                       s.settings.mouseFor(s.mode).leftClick !=
@@ -656,6 +706,12 @@ class _StripCanvasState extends State<_StripCanvas> {
                   _primaryDown = false;
                   _primaryMoved = false;
                   _primaryDownMenuWasOpen = false;
+                  if (_stageWindowDragging) {
+                    _stageWindowDragging = false;
+                    _stageDragStartBounds = null;
+                    s.endStageDrag();
+                  }
+                  s.setStagePointerCaptured(false);
                   if (_nativeWindowDragging) return;
                   _dragMode = _StripDragMode.none;
                   if (_pressingHand) _setPressingHand(false);

@@ -72,12 +72,9 @@ class TitleBar extends StatelessWidget {
                   Icon(Icons.crop_original, size: 14, color: scheme.primary),
                   const SizedBox(width: 9),
                   Expanded(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      // 全屏时拖动标题栏没有意义，也会把窗口拖出全屏
-                      onPanStart: full
-                          ? null
-                          : (_) => windowManager.startDragging(),
+                    child: _TitleDragRegion(
+                      state: s,
+                      disabled: full,
                       onDoubleTap: s.toggleMaximize,
                       child: Align(
                         alignment: Alignment.centerLeft,
@@ -131,6 +128,90 @@ class TitleBar extends StatelessWidget {
       );
     }
     return bar;
+  }
+}
+
+class _TitleDragRegion extends StatefulWidget {
+  const _TitleDragRegion({
+    required this.state,
+    required this.disabled,
+    required this.onDoubleTap,
+    required this.child,
+  });
+
+  final ViewerState state;
+  final bool disabled;
+  final VoidCallback onDoubleTap;
+  final Widget child;
+
+  @override
+  State<_TitleDragRegion> createState() => _TitleDragRegionState();
+}
+
+class _TitleDragRegionState extends State<_TitleDragRegion> {
+  bool _stageDragging = false;
+  Offset _startGlobal = Offset.zero;
+  Rect? _startBounds;
+
+  @override
+  void dispose() {
+    if (_stageDragging) {
+      _stageDragging = false;
+      widget.state.endStageDrag();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.state;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      // 全屏时拖动标题栏没有意义，也会把窗口拖出全屏
+      onPanStart: widget.disabled
+          ? null
+          : (d) {
+              if (s.isStageMode) {
+                _stageDragging = true;
+                _startGlobal = d.globalPosition;
+                _startBounds = s.windowBounds;
+                s.beginStageDrag();
+              } else {
+                windowManager.startDragging();
+              }
+            },
+      onPanUpdate: widget.disabled
+          ? null
+          : (d) {
+              if (!_stageDragging) return;
+              final startBounds = _startBounds;
+              if (startBounds != null) {
+                s.dragStageTo(
+                  startBounds,
+                  d.globalPosition - _startGlobal,
+                  cursorInHost: d.globalPosition,
+                );
+              }
+            },
+      onPanEnd: widget.disabled
+          ? null
+          : (_) {
+              if (!_stageDragging) return;
+              _stageDragging = false;
+              _startBounds = null;
+              s.endStageDrag();
+            },
+      onPanCancel: widget.disabled
+          ? null
+          : () {
+              if (!_stageDragging) return;
+              _stageDragging = false;
+              _startBounds = null;
+              s.endStageDrag();
+            },
+      onDoubleTap: widget.onDoubleTap,
+      child: widget.child,
+    );
   }
 }
 

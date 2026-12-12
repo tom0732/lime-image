@@ -68,7 +68,8 @@ class ViewerState extends ChangeNotifier {
     required this.folder,
     required this.images,
     required this.marks,
-  }) {
+    bool initialStageWindow = false,
+  }) : _startupStagePending = initialStageWindow {
     mode = settings.defaultViewMode;
     folder.addListener(_onFolderChanged);
   }
@@ -121,9 +122,17 @@ class ViewerState extends ChangeNotifier {
 
   // —— 窗口自适应贴合状态 ——
   Rect? _workArea;
+  Rect? _hostWindowBounds;
   Rect? _windowBounds;
   Rect? _appliedWindowBounds;
+  bool _startupStagePending;
   bool _settingsModalOpen = false;
+  bool _contextMenuOpen = false;
+  bool _dialogOpen = false;
+  bool _fileDragging = false;
+  bool _stageDragging = false;
+  bool _stagePointerCaptured = false;
+  bool _switchingDisplay = false;
   bool _overlayExpanded = false;
   Rect? _boundsBeforeOverlay;
   Rect? _pendingWindowBounds;
@@ -141,6 +150,29 @@ class ViewerState extends ChangeNotifier {
   bool _needsWindowFitOnMetrics = false;
   bool _zoomSessionActive = false;
   Timer? _zoomSettleTimer;
+
+  /// 常驻工作区透明舞台的局部矩形（相对 OS 窗口左上角）；
+  /// 为 null 时表示当前处于普通窗口/全屏/最大化态，UI 直接铺满 OS 窗口。
+  final ValueNotifier<Rect?> stageRectNotifier = ValueNotifier<Rect?>(null);
+
+  bool get startupStagePending => _startupStagePending;
+
+  /// 当前是否运行在 Windows 常驻工作区透明舞台模式（0 次 OS resize）。
+  bool get isStageMode =>
+      PlatformOps.supportsNativeStageWindow &&
+      !closing &&
+      !isFullscreen &&
+      !isMaximized &&
+      image != null &&
+      _workArea != null &&
+      _windowBounds != null;
+
+  bool get _stageCaptureAll =>
+      _contextMenuOpen ||
+      _dialogOpen ||
+      _fileDragging ||
+      _stageDragging ||
+      _stagePointerCaptured;
 
   // —— 单击翻页防脱靶（方案 A 窗口接鼠标 / 方案 C 光标吸附） ——
   Offset? _clickFlipHomeCenter;
@@ -226,11 +258,35 @@ class ViewerState extends ChangeNotifier {
           (File(a).existsSync() || Directory(a).existsSync()),
       orElse: () => '',
     );
-    if (first.isNotEmpty) {
-      await open(first);
-    } else if (settings.restoreLastImage && settings.lastImagePath != null) {
-      if (File(settings.lastImagePath!).existsSync()) {
-        await open(settings.lastImagePath!);
+    try {
+      if (first.isNotEmpty) {
+        await open(first);
+      } else if (settings.restoreLastImage && settings.lastImagePath != null) {
+        if (File(settings.lastImagePath!).existsSync()) {
+          await open(settings.lastImagePath!);
+        }
+      }
+    } finally {
+      if (_startupStagePending) {
+        _startupStagePending = false;
+        if (image == null && error == null) {
+          _syncStageState();
+          if (_workArea != null &&
+              _boundsNearEqual(_hostWindowBounds, _workArea)) {
+            final fallback = WindowFit.clampBoundsToWorkArea(
+              Rect.fromCenter(
+                center: _workArea!.center,
+                width: math.min(settings.defaultWidth, _workArea!.width),
+                height: math.min(settings.defaultHeight, _workArea!.height),
+              ),
+              _workArea!,
+            );
+            _windowBounds = fallback;
+            _appliedWindowBounds = fallback;
+            _scheduleHostWindowBounds(fallback);
+          }
+          notifyListeners();
+        }
       }
     }
   }
@@ -303,6 +359,7 @@ class ViewerState extends ChangeNotifier {
     if (path == null) {
       image = null;
       secondImage = null;
+      _syncStageState();
       notifyListeners();
       return;
     }
@@ -353,6 +410,7 @@ class ViewerState extends ChangeNotifier {
       if (gen != _generation) return;
       error = e;
       image = null;
+      _syncStageState();
     } finally {
       if (gen == _generation) {
         loading = false;
@@ -719,6 +777,7 @@ class ViewerState extends ChangeNotifier {
         _centerContent();
     }
     clampOffset();
+    _syncStageState();
     _bump();
     notifyListeners();
   }
@@ -804,6 +863,10 @@ class ViewerState extends ChangeNotifier {
     if (!_canAutoFitWindow || mode.isScrollMode) return;
     final c = contentSize;
     if (c.isEmpty) return;
+    if (isStageMode) {
+      _zoomSessionActive = true;
+      return;
+    }
     _zoomSessionActive = true;
     final currentBounds = _appliedWindowBounds ?? _windowBounds!;
     final finalPlan = WindowFit.computeForZoom(
@@ -835,6 +898,24 @@ class ViewerState extends ChangeNotifier {
     if (!_canAutoFitWindow ||
         !mode.isScrollMode ||
         targetStripContentSize.isEmpty) {
+      return;
+    }
+    if (isStageMode) {
+      _zoomSessionActive = true;
+      final currentBounds = _appliedWindowBounds ?? _windowBounds!;
+      final desired = WindowFit.computeBoundsForStrip(
+        stripContentSize: targetStripContentSize,
+        currentBounds: currentBounds,
+        workArea: _workArea!,
+        chromeHeight: _chromeHeight,
+      );
+      if (!_boundsNearEqual(desired, _windowBounds)) {
+        _applyStageBounds(
+          desired,
+          compensateZoomOrigin: true,
+          stripOrigin: true,
+        );
+      }
       return;
     }
     _zoomSessionActive = true;
@@ -874,6 +955,16 @@ class ViewerState extends ChangeNotifier {
       workArea: _workArea!,
       chromeHeight: _chromeHeight,
     );
+    if (isStageMode) {
+      if (!_boundsNearEqual(target, _windowBounds)) {
+        _applyStageBounds(
+          target,
+          compensateZoomOrigin: true,
+          stripOrigin: true,
+        );
+      }
+      return;
+    }
     if (_boundsNearEqual(target, _appliedWindowBounds)) {
       _windowBounds = target;
       return;
@@ -892,6 +983,34 @@ class ViewerState extends ChangeNotifier {
     final limits = zoomScaleLimits;
     final ns = nextScale.clamp(limits.min, limits.max);
     if ((ns - tr.scale).abs() < 1e-9) return;
+    if (isStageMode && _canAutoFitWindow && !mode.isScrollMode) {
+      final currentBounds = _windowBounds!;
+      final plan = WindowFit.computeForZoom(
+        contentSize: c,
+        currentBounds: currentBounds,
+        workArea: _workArea!,
+        oldScale: tr.scale,
+        oldOffset: tr.offset,
+        focal: focal,
+        targetScale: ns,
+        minZoom: settings.minZoom,
+        maxZoom: settings.maxZoom,
+        topReserved: _topChromeHeight,
+        bottomReserved: _bottomChromeHeight,
+        centerSmallImages: settings.centerSmallImages,
+      );
+      final originDelta = currentBounds.topLeft - plan.windowBounds.topLeft;
+      tr.scale = plan.scale;
+      tr.offset = plan.offset;
+      _applyStageBounds(plan.windowBounds);
+      if (originDelta != Offset.zero) {
+        onWindowOriginShifted?.call(originDelta);
+      }
+      _rememberLock();
+      markInteracting();
+      _bump();
+      return;
+    }
     tr.offset = focal - (focal - tr.offset) * (ns / tr.scale);
     tr.scale = ns;
     if (_zoomSessionActive && _canAutoFitWindow && !mode.isScrollMode) {
@@ -910,6 +1029,11 @@ class ViewerState extends ChangeNotifier {
   }) {
     _zoomSettleTimer?.cancel();
     if (!_zoomSessionActive) return;
+    if (isStageMode) {
+      _zoomSessionActive = false;
+      _syncNativeStageRegion();
+      return;
+    }
     _zoomSettleTimer = Timer(delay, settleSmoothZoomNow);
   }
 
@@ -919,6 +1043,10 @@ class ViewerState extends ChangeNotifier {
     _zoomSettleTimer = null;
     if (!_zoomSessionActive) return;
     _zoomSessionActive = false;
+    if (isStageMode) {
+      _syncNativeStageRegion();
+      return;
+    }
     if (!_canAutoFitWindow || mode.isScrollMode || image == null) {
       clampOffset();
       _rememberLock();
@@ -1039,6 +1167,15 @@ class ViewerState extends ChangeNotifier {
       if (sameBounds) {
         tr.scale = plan.scale;
         tr.offset = plan.offset;
+        _rememberLock();
+        markInteracting();
+        if (notify) _bump();
+        return;
+      }
+      if (isStageMode) {
+        tr.scale = plan.scale;
+        tr.offset = plan.offset;
+        _applyStageBounds(plan.windowBounds);
         _rememberLock();
         markInteracting();
         if (notify) _bump();
@@ -1190,6 +1327,9 @@ class ViewerState extends ChangeNotifier {
     viewport = size;
     devicePixelRatio = dpr;
     if (!changed || image == null) return;
+    if (isStageMode && !dprChanged) {
+      return;
+    }
     if (_zoomSessionActive && !dprChanged) {
       return;
     }
@@ -1223,6 +1363,93 @@ class ViewerState extends ChangeNotifier {
     if (_settingsModalOpen == open) return;
     _settingsModalOpen = open;
     _syncOverlayWindowSize();
+  }
+
+  void setContextMenuOpen(bool open) {
+    if (_contextMenuOpen == open) return;
+    _contextMenuOpen = open;
+    _syncNativeStageRegion();
+  }
+
+  void setDialogOpen(bool open) {
+    if (_dialogOpen == open) return;
+    _dialogOpen = open;
+    _syncNativeStageRegion();
+  }
+
+  void setFileDragging(bool dragging) {
+    if (_fileDragging == dragging) return;
+    _fileDragging = dragging;
+    _syncNativeStageRegion();
+  }
+
+  void setStagePointerCaptured(bool captured) {
+    if (_stagePointerCaptured == captured) return;
+    _stagePointerCaptured = captured;
+    _syncNativeStageRegion();
+  }
+
+  void beginStageDrag() {
+    if (!isStageMode) return;
+    _resetClickFlipSession();
+    _stageDragging = true;
+    _syncNativeStageRegion();
+  }
+
+  void dragStageTo(Rect startBounds, Offset delta, {Offset? cursorInHost}) {
+    if (!isStageMode || _workArea == null) return;
+    final next = WindowFit.clampBoundsToWorkArea(
+      startBounds.shift(delta),
+      _workArea!,
+    );
+    _applyStageBounds(next, syncViewport: false);
+    if (cursorInHost != null && _hostWindowBounds != null) {
+      final screenPt = _hostWindowBounds!.topLeft + cursorInHost;
+      if (!_workArea!.inflate(2).contains(screenPt)) {
+        unawaited(_maybeTransferStageToDisplay(screenPt, startBounds.size));
+      }
+    }
+  }
+
+  void endStageDrag() {
+    if (!_stageDragging) return;
+    _stageDragging = false;
+    _syncNativeStageRegion();
+    unawaited(persistBounds());
+  }
+
+  Future<void> _maybeTransferStageToDisplay(
+    Offset screenPt,
+    Size stageSize,
+  ) async {
+    if (_switchingDisplay || !isStageMode) return;
+    _switchingDisplay = true;
+    try {
+      final displays = await ScreenRetriever.instance.getAllDisplays();
+      for (final d in displays) {
+        final pos = d.visiblePosition ?? Offset.zero;
+        final size = d.visibleSize ?? d.size;
+        final rect = Rect.fromLTWH(pos.dx, pos.dy, size.width, size.height);
+        if (rect.contains(screenPt) && !_boundsNearEqual(rect, _workArea)) {
+          _workArea = rect;
+          final nextStage = WindowFit.clampBoundsToWorkArea(
+            Rect.fromCenter(
+              center: screenPt,
+              width: stageSize.width,
+              height: stageSize.height,
+            ),
+            rect,
+          );
+          _hostWindowBounds = rect;
+          _scheduleHostWindowBounds(rect);
+          _applyStageBounds(nextStage, syncViewport: false);
+          return;
+        }
+      }
+    } catch (_) {
+    } finally {
+      _switchingDisplay = false;
+    }
   }
 
   void _syncOverlayWindowSize() {
@@ -1265,17 +1492,40 @@ class ViewerState extends ChangeNotifier {
       isFullscreen = full;
       isMaximized = max;
       final bounds = await windowManager.getBounds();
-      if (!full && !max && !bounds.isEmpty) {
-        _windowBounds = bounds;
-        _appliedWindowBounds = bounds;
-      }
       final area = await _queryWorkAreaFor(bounds);
       if (area != null && !area.isEmpty) {
         _workArea = area;
       }
+      if (!full && !max && !bounds.isEmpty) {
+        _hostWindowBounds = bounds;
+        final hostCoversWorkArea =
+            PlatformOps.supportsNativeStageWindow &&
+            _workArea != null &&
+            _boundsNearEqual(bounds, _workArea);
+        if (hostCoversWorkArea) {
+          if (_windowBounds == null) {
+            final saved = settings.startupPlacement == StartupPlacement.remember
+                ? settings.savedBounds
+                : null;
+            final base = saved != null && _workArea!.contains(saved.center)
+                ? saved
+                : Rect.fromCenter(
+                    center: _workArea!.center,
+                    width: math.min(settings.defaultWidth, _workArea!.width),
+                    height: math.min(settings.defaultHeight, _workArea!.height),
+                  );
+            _windowBounds = WindowFit.clampBoundsToWorkArea(base, _workArea!);
+            _appliedWindowBounds = _windowBounds;
+          }
+        } else {
+          _windowBounds = bounds;
+          _appliedWindowBounds = bounds;
+        }
+      }
     } catch (_) {
       return;
     }
+    _syncStageState();
     final shouldFit = fitIfReady || _needsWindowFitOnMetrics;
     _needsWindowFitOnMetrics = false;
     if (shouldFit && image != null && _canAutoFitWindow && !mode.isScrollMode) {
@@ -1328,8 +1578,130 @@ class ViewerState extends ChangeNotifier {
     if (isMaximized == maximized) return;
     _resetClickFlipSession();
     isMaximized = maximized;
+    _syncStageState();
     if (!maximized) {
-      unawaited(refreshWindowMetrics());
+      unawaited(refreshWindowMetrics(fitIfReady: true));
+    }
+  }
+
+  Rect? _computeStageLocalRect() {
+    if (!isStageMode) return null;
+    final stage = _windowBounds;
+    final host = _hostWindowBounds ?? _workArea;
+    if (stage == null || host == null) return null;
+    return stage.shift(-host.topLeft);
+  }
+
+  void _syncStageState() {
+    if (!isStageMode) {
+      if (stageRectNotifier.value != null) {
+        stageRectNotifier.value = null;
+      }
+      _syncNativeStageRegion();
+      return;
+    }
+    _ensureHostWindowCoversWorkArea();
+    final local = _computeStageLocalRect();
+    if (stageRectNotifier.value != local) {
+      stageRectNotifier.value = local;
+    }
+    _syncNativeStageRegion();
+  }
+
+  void _syncNativeStageRegion() {
+    if (!PlatformOps.supportsNativeStageWindow) return;
+    final active = isStageMode;
+    unawaited(
+      PlatformOps.setStageInputRegion(
+        enabled: active,
+        captureAll: active && _stageCaptureAll,
+        rect: active ? _computeStageLocalRect() : null,
+      ),
+    );
+  }
+
+  void _ensureHostWindowCoversWorkArea() {
+    final area = _workArea;
+    if (area == null || area.isEmpty) return;
+    if (_boundsNearEqual(_hostWindowBounds, area)) return;
+    _hostWindowBounds = area;
+    _scheduleHostWindowBounds(area);
+  }
+
+  void _scheduleHostWindowBounds(Rect hostTarget) {
+    _zoomSessionEpoch++;
+    _clearPendingOriginShift();
+    _pendingWindowBounds = hostTarget;
+    _pendingBoundsCompensateOrigin = false;
+    _pendingBoundsStripOrigin = false;
+    _pendingBoundsZoomEpoch = _zoomSessionEpoch;
+    _pendingCursorSnapLocal = null;
+    _pendingCursorSnapBounds = null;
+    _pendingCursorSnapEpoch = 0;
+    _programmaticResizeUntil = DateTime.now().add(
+      const Duration(milliseconds: 450),
+    );
+    if (!_applyingWindowBounds) {
+      unawaited(_drainWindowBoundsQueue());
+    }
+  }
+
+  void _applyStageBounds(
+    Rect target, {
+    bool compensateZoomOrigin = false,
+    bool stripOrigin = false,
+    bool syncViewport = true,
+    Offset? cursorSnapLocal,
+    int? cursorSnapEpoch,
+  }) {
+    final prev = _windowBounds;
+    _ensureHostWindowCoversWorkArea();
+    _windowBounds = target;
+    _appliedWindowBounds = target;
+    if (syncViewport) {
+      viewport = Size(
+        target.width,
+        math.max(1.0, target.height - _chromeHeight),
+      );
+    }
+    if (compensateZoomOrigin && prev != null) {
+      final originDelta = prev.topLeft - target.topLeft;
+      if (originDelta != Offset.zero) {
+        if (stripOrigin) {
+          stripTransform.offset += originDelta;
+          onStripWindowOriginShifted?.call(originDelta);
+        } else {
+          tr.offset += originDelta;
+          onWindowOriginShifted?.call(originDelta);
+        }
+      }
+    }
+    stageRectNotifier.value = _computeStageLocalRect();
+    _syncNativeStageRegion();
+    if (cursorSnapLocal != null &&
+        cursorSnapEpoch != null &&
+        cursorSnapEpoch == _clickFlipEpoch &&
+        !overlayModalOpen &&
+        settings.clickPageAnchor == ClickPageAnchor.cursorFollowWindow) {
+      final hostOrigin = (_hostWindowBounds ?? _workArea)!.topLeft;
+      final hostLocal = target.topLeft + cursorSnapLocal - hostOrigin;
+      unawaited(_snapCursorInStage(hostLocal, target, cursorSnapEpoch));
+    }
+  }
+
+  Future<void> _snapCursorInStage(
+    Offset hostLocal,
+    Rect targetBounds,
+    int snapEpoch,
+  ) async {
+    final moved = await PlatformOps.moveCursorToWindowLocal(hostLocal);
+    if (moved && snapEpoch == _clickFlipEpoch) {
+      final hostOrigin = (_hostWindowBounds ?? _workArea)?.topLeft;
+      if (hostOrigin != null) {
+        _lastClickFlipScreenPos = hostOrigin + hostLocal;
+      } else {
+        _lastClickFlipScreenPos = targetBounds.topLeft + hostLocal;
+      }
     }
   }
 
@@ -1411,6 +1783,16 @@ class ViewerState extends ChangeNotifier {
     Offset? cursorSnapLocal,
     int? cursorSnapEpoch,
   }) {
+    if (isStageMode) {
+      _applyStageBounds(
+        target,
+        compensateZoomOrigin: compensateZoomOrigin,
+        stripOrigin: stripOrigin,
+        cursorSnapLocal: cursorSnapLocal,
+        cursorSnapEpoch: cursorSnapEpoch,
+      );
+      return;
+    }
     final prev = _windowBounds;
     if (_boundsNearEqual(prev, target)) {
       if (cursorSnapLocal != null &&
@@ -1476,7 +1858,10 @@ class ViewerState extends ChangeNotifier {
           _clearPendingOriginShift();
           _pendingCursorSnapLocal = null;
           _pendingCursorSnapBounds = null;
-          _appliedWindowBounds = target;
+          _hostWindowBounds = target;
+          if (!isStageMode) {
+            _appliedWindowBounds = target;
+          }
           if (compensate &&
               !stripOrigin &&
               epoch == _zoomSessionEpoch &&
@@ -1498,9 +1883,10 @@ class ViewerState extends ChangeNotifier {
           break;
         }
         // 若 LayoutBuilder 已在窗口新尺寸到达同帧消费过补偿，则此处自动幂等跳过。
+        _hostWindowBounds = target;
         if (_pendingOriginTo != null) {
           _applyPendingOriginShift(force: true);
-        } else {
+        } else if (!isStageMode) {
           _appliedWindowBounds = target;
         }
         if (_pendingWindowBounds == null && !closing) {
@@ -1530,10 +1916,18 @@ class ViewerState extends ChangeNotifier {
   }
 
   @visibleForTesting
-  void setWindowMetricsForTest({Rect? workArea, Rect? windowBounds}) {
+  void setWindowMetricsForTest({
+    Rect? workArea,
+    Rect? windowBounds,
+    Rect? hostWindowBounds,
+  }) {
     _workArea = workArea;
     _windowBounds = windowBounds;
     _appliedWindowBounds = windowBounds;
+    _hostWindowBounds =
+        hostWindowBounds ??
+        (PlatformOps.supportsNativeStageWindow ? workArea : windowBounds);
+    _syncStageState();
   }
 
   // ---------------------------------------------------------------------------
@@ -1834,8 +2228,9 @@ class ViewerState extends ChangeNotifier {
       _maximizedBeforeFullscreen = false;
     }
     isFullscreen = on;
+    _syncStageState();
     if (!on) {
-      unawaited(refreshWindowMetrics());
+      unawaited(refreshWindowMetrics(fitIfReady: true));
     }
     notifyListeners();
   }
@@ -1848,9 +2243,10 @@ class ViewerState extends ChangeNotifier {
     if (isFullscreen == on) return;
     _resetClickFlipSession();
     isFullscreen = on;
+    _syncStageState();
     if (!on) {
       unawaited(PlatformOps.applyTransparentViewerStyle());
-      unawaited(refreshWindowMetrics());
+      unawaited(refreshWindowMetrics(fitIfReady: true));
     }
     notifyListeners();
   }
@@ -1910,6 +2306,16 @@ class ViewerState extends ChangeNotifier {
   Future<void> persistBounds() async {
     if (settings.startupPlacement != StartupPlacement.remember) return;
     try {
+      if (isStageMode && _windowBounds != null && !_windowBounds!.isEmpty) {
+        final b = _windowBounds!;
+        settingsService.update((c) {
+          c.savedX = b.left;
+          c.savedY = b.top;
+          c.savedWidth = b.width;
+          c.savedHeight = b.height;
+        }, notify: false);
+        return;
+      }
       if (await windowManager.isMaximized() ||
           await windowManager.isFullScreen()) {
         return;
@@ -1928,6 +2334,7 @@ class ViewerState extends ChangeNotifier {
   Future<void> requestClose() async {
     if (closing) return;
     closing = true;
+    unawaited(PlatformOps.setStageInputRegion(enabled: false));
     _animTimer?.cancel();
     _slideshowTimer?.cancel();
     _hudTimer?.cancel();
@@ -2491,6 +2898,7 @@ class ViewerState extends ChangeNotifier {
     transformTick.dispose();
     hudNotifier.dispose();
     frameTick.dispose();
+    stageRectNotifier.dispose();
     super.dispose();
   }
 }
