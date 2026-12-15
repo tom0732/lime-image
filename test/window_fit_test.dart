@@ -480,81 +480,75 @@ void main() {
       expect(res.offset, Offset.zero);
     });
 
-    test(
-      'computeFreeDragStep moves tall image sideways beyond workArea and pans then overflows vertically',
-      () {
-        const startBounds = Rect.fromLTWH(560, 0, 800, 1040);
-        const startOffset = Offset(0, -480);
+    test('computeFreeDragStep moves tall image sideways beyond workArea and pans then overflows vertically', () {
+      const startBounds = Rect.fromLTWH(560, 0, 800, 1040);
+      const startOffset = Offset(0, -480);
 
-        // 左移 700 + 下移 600：X 直接越出左缘；Y 先图内移 480 到顶再把窗口下推 120。
-        final step1 = WindowFit.computeFreeDragStep(
-          currentBounds: startBounds,
-          workArea: workArea,
-          viewportSize: startBounds.size,
-          scaledSize: const Size(800, 2000),
-          currentOffset: startOffset,
-          delta: const Offset(-700, 600),
-        );
-        expect(step1.windowMoved, isTrue);
-        expect(step1.imagePanned, isTrue);
-        expect(step1.windowBounds, const Rect.fromLTWH(-140, 120, 800, 1040));
-        expect(step1.offset, Offset.zero);
+      // 左移 700 + 下移 600：X 直接越出左缘；Y 先图内移 480 到顶再把窗口下推 120。
+      final step1 = WindowFit.computeFreeDragStep(
+        currentBounds: startBounds,
+        workArea: workArea,
+        viewportSize: startBounds.size,
+        scaledSize: const Size(800, 2000),
+        currentOffset: startOffset,
+        delta: const Offset(-700, 600),
+      );
+      expect(step1.windowMoved, isTrue);
+      expect(step1.imagePanned, isTrue);
+      expect(step1.windowBounds, const Rect.fromLTWH(-140, 120, 800, 1040));
+      expect(step1.offset, Offset.zero);
 
-        // 向上回拉 200：Y 先把窗口从 120 拉回 0，剩余 80 继续图内平移至 -80。
-        final step2 = WindowFit.computeFreeDragStep(
-          currentBounds: step1.windowBounds,
-          workArea: workArea,
-          viewportSize: startBounds.size,
-          scaledSize: const Size(800, 2000),
-          currentOffset: step1.offset,
-          delta: const Offset(0, -200),
-        );
-        expect(step2.windowBounds, const Rect.fromLTWH(-140, 0, 800, 1040));
-        expect(step2.offset, const Offset(0, -80));
-      },
-    );
+      // 向上回拉 200：Y 先把窗口从 120 拉回 0，剩余 80 继续图内平移至 -80。
+      final step2 = WindowFit.computeFreeDragStep(
+        currentBounds: step1.windowBounds,
+        workArea: workArea,
+        viewportSize: startBounds.size,
+        scaledSize: const Size(800, 2000),
+        currentOffset: step1.offset,
+        delta: const Offset(0, -200),
+      );
+      expect(step2.windowBounds, const Rect.fromLTWH(-140, 0, 800, 1040));
+      expect(step2.offset, const Offset(0, -80));
+    });
 
-    test(
-      'computeFreeDragStep handles wide, full oversized, and post-Alt-drag smoothly',
-      () {
-        // 横长图 2500x600：Y 直接拖出底缘，X 先图内平移再拖出右缘。
-        const wideBounds = Rect.fromLTWH(0, 220, 1920, 600);
-        final wide = WindowFit.computeFreeDragStep(
-          currentBounds: wideBounds,
-          workArea: workArea,
-          viewportSize: wideBounds.size,
-          scaledSize: const Size(2500, 600),
-          currentOffset: const Offset(-290, 0),
-          delta: const Offset(400, 350),
-        );
-        expect(wide.windowBounds, const Rect.fromLTWH(110, 570, 1920, 600));
-        expect(wide.offset, Offset.zero);
+    test('computeFreeDragStep handles wide, full oversized, and post-Alt-drag smoothly', () {
+      // 横长图 2500x600：Y 直接拖出底缘，X 先图内平移再拖出右缘。
+      const wideBounds = Rect.fromLTWH(0, 220, 1920, 600);
+      final wide = WindowFit.computeFreeDragStep(
+        currentBounds: wideBounds,
+        workArea: workArea,
+        viewportSize: wideBounds.size,
+        scaledSize: const Size(2500, 600),
+        currentOffset: const Offset(-290, 0),
+        delta: const Offset(400, 350),
+      );
+      expect(wide.windowBounds, const Rect.fromLTWH(110, 570, 1920, 600));
+      expect(wide.offset, Offset.zero);
 
-        // 已通过 Alt 拖窗右移到 x=400 且图内尚有未展示余量(-290)时，继续拖拽无跳变。
-        const altBounds = Rect.fromLTWH(400, 0, 1920, 1040);
-        final pushMore = WindowFit.computeFreeDragStep(
-          currentBounds: altBounds,
-          workArea: workArea,
-          viewportSize: altBounds.size,
-          scaledSize: const Size(2500, 2000),
-          currentOffset: const Offset(-290, -480),
-          delta: const Offset(20, 0),
-        );
-        expect(pushMore.windowBounds.left, 420);
-        expect(pushMore.offset.dx, -290);
+      // 已通过 Alt 拖窗右移到 x=400 且图内尚有未展示余量(-290)时，继续拖拽无跳变。
+      const altBounds = Rect.fromLTWH(400, 0, 1920, 1040);
+      final pushMore = WindowFit.computeFreeDragStep(
+        currentBounds: altBounds,
+        workArea: workArea,
+        viewportSize: altBounds.size,
+        scaledSize: const Size(2500, 2000),
+        currentOffset: const Offset(-290, -480),
+        delta: const Offset(20, 0),
+      );
+      expect(pushMore.windowBounds.left, 420);
+      expect(pushMore.offset.dx, -290);
 
-        final pullBack = WindowFit.computeFreeDragStep(
-          currentBounds: pushMore.windowBounds,
-          workArea: workArea,
-          viewportSize: altBounds.size,
-          scaledSize: const Size(2500, 2000),
-          currentOffset: pushMore.offset,
-          delta: const Offset(-500, 0),
-        );
-        expect(pullBack.windowBounds.left, 0);
-        expect(pullBack.offset.dx, -370);
-      },
-    );
+      final pullBack = WindowFit.computeFreeDragStep(
+        currentBounds: pushMore.windowBounds,
+        workArea: workArea,
+        viewportSize: altBounds.size,
+        scaledSize: const Size(2500, 2000),
+        currentOffset: pushMore.offset,
+        delta: const Offset(-500, 0),
+      );
+      expect(pullBack.windowBounds.left, 0);
+      expect(pullBack.offset.dx, -370);
+    });
 
     test(
       'computeForZoom keeps off-screen image anchored without snapping back',
