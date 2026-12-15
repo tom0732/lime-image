@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:limeimage/core/platform_ops.dart';
+import 'package:limeimage/core/window_fit.dart';
 import 'package:limeimage/l10n/strings.dart';
 import 'package:limeimage/models/app_action.dart';
 import 'package:limeimage/models/enums.dart';
@@ -1319,6 +1320,236 @@ void main() {
       expect(snapCalls, hasLength(1));
       expect(snapCalls.single.dx, closeTo(750 + 420 - 48, 1e-6));
       expect(snapCalls.single.dy, closeTo(520, 1e-6));
+
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(milliseconds: 500));
+    },
+  );
+
+  testWidgets(
+    'Windows Stage Mode drags small, single-axis oversized, and full oversized images beyond workArea',
+    (tester) async {
+      tester.view.physicalSize = const Size(1920, 1040);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const wmChannel = MethodChannel('window_manager');
+      final wmBoundsCalls = <MethodCall>[];
+      final regionCalls = <Map<String, Object?>>[];
+      var nativeDragCalls = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(wmChannel, (call) async {
+            if (call.method == 'setBounds' ||
+                call.method == 'setSize' ||
+                call.method == 'setPosition') {
+              wmBoundsCalls.add(call);
+            }
+            return null;
+          });
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(platformChannel, (call) async {
+            if (call.method == 'setStageInputRegion') {
+              regionCalls.add((call.arguments as Map).cast<String, Object?>());
+            } else if (call.method == 'beginWindowDrag') {
+              nativeDragCalls++;
+              return true;
+            }
+            return null;
+          });
+      PlatformOps.forceNativeStageForTest = true;
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(wmChannel, null);
+      });
+
+      final settingsService = _TestSettingsService();
+      settingsService.settings.mouseFor(ViewMode.originalSize).leftClick =
+          ClickAction.leftRightPage;
+      final imgSmall = _makeDecoded(800, 600);
+      final imgTall = _makeDecoded(800, 2000);
+      final imgWide = _makeDecoded(2500, 600);
+      final imgHuge = _makeDecoded(2500, 2000);
+      final folder = FolderService(settingsService.settings)
+        ..entries = [
+          FileEntry('small.png'),
+          FileEntry('tall.png'),
+          FileEntry('wide.png'),
+          FileEntry('huge.png'),
+        ]
+        ..index = 0;
+      final images = _FakeImages({
+        'small.png': imgSmall,
+        'tall.png': imgTall,
+        'wide.png': imgWide,
+        'huge.png': imgHuge,
+      });
+      const workArea = Rect.fromLTWH(0, 0, 1920, 1040);
+      const smallStage = Rect.fromLTWH(560, 220, 800, 600);
+
+      final state =
+          ViewerState(
+              settingsService: settingsService,
+              folder: folder,
+              images: images,
+              marks: _Marks(),
+            )
+            ..mode = ViewMode.originalSize
+            ..image = imgSmall
+            ..viewport = smallStage.size;
+      state.tr
+        ..scale = 1.0
+        ..offset = Offset.zero;
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: smallStage,
+        hostWindowBounds: workArea,
+      );
+      addTearDown(() {
+        state.dispose();
+        folder.dispose();
+        settingsService.dispose();
+        imgSmall.dispose();
+        imgTall.dispose();
+        imgWide.dispose();
+        imgHuge.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SizedBox(
+            width: workArea.width,
+            height: workArea.height,
+            child: ViewerPage(state: state),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // 1. 100% 小图：左键可拖出桌面左/上边界，不触发翻页也不调用 OS setBounds。
+      final smallDrag = await tester.startGesture(
+        const Offset(900, 400),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await smallDrag.moveBy(const Offset(-700, -300));
+      await smallDrag.up();
+      await tester.pump();
+      const movedSmall = Rect.fromLTWH(-140, -80, 800, 600);
+      expect(state.windowBounds, movedSmall);
+      expect(state.stageRectNotifier.value, movedSmall);
+      expect((regionCalls.last['x']! as num).toDouble(), -140);
+      expect((regionCalls.last['y']! as num).toDouble(), -80);
+      expect(folder.index, 0);
+      expect(nativeDragCalls, 0);
+      expect(wmBoundsCalls, isEmpty);
+
+      // 2. 100% 竖长图（上下超桌面）：左右立即可拖出桌面，上下先图内平移再拖出桌面。
+      const tallStage = Rect.fromLTWH(560, 0, 800, 1040);
+      state
+        ..image = imgTall
+        ..viewport = tallStage.size;
+      state.tr
+        ..scale = 1.0
+        ..offset = const Offset(0, -480);
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: tallStage,
+        hostWindowBounds: workArea,
+      );
+      await tester.pump();
+
+      final tallDrag = await tester.startGesture(
+        const Offset(900, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await tallDrag.moveBy(const Offset(-700, 600));
+      await tallDrag.up();
+      await tester.pump();
+      expect(state.windowBounds, const Rect.fromLTWH(-140, 120, 800, 1040));
+      expect(state.tr.offset, Offset.zero);
+      expect(folder.index, 0);
+
+      // 3. 100% 横长图（左右超桌面）：上下立即可拖出桌面底缘。
+      const wideStage = Rect.fromLTWH(0, 220, 1920, 600);
+      state
+        ..image = imgWide
+        ..viewport = wideStage.size;
+      state.tr
+        ..scale = 1.0
+        ..offset = const Offset(-290, 0);
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: wideStage,
+        hostWindowBounds: workArea,
+      );
+      await tester.pump();
+
+      final wideDrag = await tester.startGesture(
+        const Offset(900, 400),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await wideDrag.moveBy(const Offset(0, 350));
+      await wideDrag.up();
+      await tester.pump();
+      expect(state.windowBounds, const Rect.fromLTWH(0, 570, 1920, 600));
+      expect(state.windowBounds!.bottom, greaterThan(workArea.bottom));
+
+      // 4. 100% 全超大图：左键拖过边缘无缝滑出桌面；Alt+左键直接整体移出桌面。
+      state
+        ..image = imgHuge
+        ..viewport = workArea.size;
+      state.tr
+        ..scale = 1.0
+        ..offset = const Offset(-290, -480);
+      state.setWindowMetricsForTest(
+        workArea: workArea,
+        windowBounds: workArea,
+        hostWindowBounds: workArea,
+      );
+      await tester.pump();
+
+      final hugeDrag = await tester.startGesture(
+        const Offset(500, 300),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      await hugeDrag.moveBy(const Offset(400, 600));
+      await hugeDrag.up();
+      await tester.pump();
+      expect(state.windowBounds, const Rect.fromLTWH(110, 120, 1920, 1040));
+      expect(state.tr.offset, Offset.zero);
+
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+      try {
+        final altDrag = await tester.startGesture(
+          const Offset(500, 300),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await altDrag.moveBy(const Offset(100, 50));
+        await altDrag.up();
+        await tester.pump();
+      } finally {
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+      }
+      expect(state.windowBounds, const Rect.fromLTWH(210, 170, 1920, 1040));
+      expect(state.tr.offset, Offset.zero);
+
+      // 5. 拖出桌面后打开设置面板，窗口自动回拉到工作区可见范围。
+      state.setSettingsModalOpen(true);
+      await tester.pump();
+      expect(
+        WindowFit.isBoundsWithinWorkArea(state.windowBounds!, workArea),
+        isTrue,
+      );
+      state.setSettingsModalOpen(false);
+      await tester.pump();
+
+      expect(nativeDragCalls, 0);
+      expect(wmBoundsCalls, isEmpty);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pump(const Duration(milliseconds: 500));

@@ -150,6 +150,7 @@ class _TitleDragRegion extends StatefulWidget {
 
 class _TitleDragRegionState extends State<_TitleDragRegion> {
   bool _stageDragging = false;
+  int _transferEpoch = 0;
   Offset _startGlobal = Offset.zero;
   Rect? _startBounds;
 
@@ -173,6 +174,7 @@ class _TitleDragRegionState extends State<_TitleDragRegion> {
           : (d) {
               if (s.isStageMode) {
                 _stageDragging = true;
+                _transferEpoch = s.stageDisplayTransferEpoch;
                 _startGlobal = d.globalPosition;
                 _startBounds = s.windowBounds;
                 s.beginStageDrag();
@@ -184,6 +186,12 @@ class _TitleDragRegionState extends State<_TitleDragRegion> {
           ? null
           : (d) {
               if (!_stageDragging) return;
+              if (_transferEpoch != s.stageDisplayTransferEpoch) {
+                _transferEpoch = s.stageDisplayTransferEpoch;
+                _startGlobal = d.globalPosition;
+                _startBounds = s.windowBounds;
+                return;
+              }
               final startBounds = _startBounds;
               if (startBounds != null) {
                 s.dragStageTo(

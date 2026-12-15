@@ -9,6 +9,24 @@ const Size kMinViewerWindowSize = Size(420, 320);
 /// 内嵌设置面板或网格总览打开时用于保证可读性的最小窗口逻辑尺寸。
 const Size kMinOverlayWindowSize = Size(820, 680);
 
+/// 自由拖出桌面工作区时，各轴保留在工作区内的最小可见逻辑像素（防止窗口彻底拖丢）。
+const double kMinFreeDragVisible = 48.0;
+
+/// 自由拖拽单步计算结果（目标窗口矩形、图片视口偏移与实际运动标记）。
+class FreeDragResult {
+  const FreeDragResult({
+    required this.windowBounds,
+    required this.offset,
+    required this.windowMoved,
+    required this.imagePanned,
+  });
+
+  final Rect windowBounds;
+  final Offset offset;
+  final bool windowMoved;
+  final bool imagePanned;
+}
+
 /// 窗口贴合计算结果（目标窗口矩形、图片视口尺寸、缩放倍率与偏移）。
 class WindowFitPlan {
   const WindowFitPlan({
@@ -261,9 +279,19 @@ class WindowFit {
     final winH = (vpH + chromeHeight).clamp(bounds.effMinH, workArea.height);
     final finalVp = Size(winW, math.max(1.0, winH - chromeHeight));
 
+    final wasWithinWorkArea = isBoundsWithinWorkArea(currentBounds, workArea);
+
     final double desiredLeft;
     if (imgW <= finalVp.width) {
       desiredLeft = imgLeft - (finalVp.width - imgW) / 2;
+    } else if (!wasWithinWorkArea) {
+      if (imgLeft > workArea.left) {
+        desiredLeft = imgLeft;
+      } else if (imgLeft + imgW < workArea.right) {
+        desiredLeft = imgLeft + imgW - finalVp.width;
+      } else {
+        desiredLeft = workArea.left;
+      }
     } else {
       desiredLeft = currentBounds.left.clamp(
         imgLeft,
@@ -274,6 +302,16 @@ class WindowFit {
     final double desiredVpTop;
     if (imgH <= finalVp.height) {
       desiredVpTop = imgTop - (finalVp.height - imgH) / 2;
+    } else if (!wasWithinWorkArea) {
+      final workVpTop = workArea.top + topReserved;
+      final workVpBottom = workArea.bottom - bottomReserved;
+      if (imgTop > workVpTop) {
+        desiredVpTop = imgTop;
+      } else if (imgTop + imgH < workVpBottom) {
+        desiredVpTop = imgTop + imgH - finalVp.height;
+      } else {
+        desiredVpTop = workVpTop;
+      }
     } else {
       desiredVpTop = (currentBounds.top + topReserved).clamp(
         imgTop,
@@ -282,10 +320,10 @@ class WindowFit {
     }
     final desiredTop = desiredVpTop - topReserved;
 
-    final targetBounds = clampBoundsToWorkArea(
-      Rect.fromLTWH(desiredLeft, desiredTop, winW, winH),
-      workArea,
-    );
+    final rawTarget = Rect.fromLTWH(desiredLeft, desiredTop, winW, winH);
+    final targetBounds = wasWithinWorkArea
+        ? clampBoundsToWorkArea(rawTarget, workArea)
+        : clampBoundsForFreeDrag(rawTarget, workArea);
 
     final newVpOrigin = targetBounds.topLeft + Offset(0, topReserved);
     final rawOffset = Offset(imgLeft - newVpOrigin.dx, imgTop - newVpOrigin.dy);
@@ -477,6 +515,16 @@ class WindowFit {
     return Offset(snapX, snapY);
   }
 
+  /// 判断窗口矩形是否完整位于指定工作区内（允许半像素舍入容差）。
+  static bool isBoundsWithinWorkArea(Rect rect, Rect workArea) {
+    if (workArea.isEmpty) return true;
+    const eps = 0.5;
+    return rect.left >= workArea.left - eps &&
+        rect.top >= workArea.top - eps &&
+        rect.right <= workArea.right + eps &&
+        rect.bottom <= workArea.bottom + eps;
+  }
+
   /// 将窗口矩形钳位在指定显示器工作区内（优先保持尺寸，位置回拉至可见区）。
   static Rect clampBoundsToWorkArea(Rect rect, Rect workArea) {
     if (workArea.isEmpty) return rect;
@@ -489,6 +537,163 @@ class WindowFit {
     final left = rect.left.clamp(minLeft, math.max(minLeft, maxLeft));
     final top = rect.top.clamp(minTop, math.max(minTop, maxTop));
     return Rect.fromLTWH(left.roundToDouble(), top.roundToDouble(), w, h);
+  }
+
+  /// 自由拖拽时允许窗口超出工作区四边，仅保留最小可见留边以防拖丢。
+  static Rect clampBoundsForFreeDrag(
+    Rect rect,
+    Rect workArea, {
+    double minVisible = kMinFreeDragVisible,
+  }) {
+    if (workArea.isEmpty) return rect;
+    final visW = math.min(
+      minVisible,
+      math.min(math.max(1.0, rect.width), workArea.width),
+    );
+    final visH = math.min(
+      minVisible,
+      math.min(math.max(1.0, rect.height), workArea.height),
+    );
+    final minLeft = workArea.left + visW - rect.width;
+    final maxLeft = workArea.right - visW;
+    final minTop = workArea.top + visH - rect.height;
+    final maxTop = workArea.bottom - visH;
+    final left = rect.left.clamp(minLeft, math.max(minLeft, maxLeft));
+    final top = rect.top.clamp(minTop, math.max(minTop, maxTop));
+    return Rect.fromLTWH(left, top, rect.width, rect.height);
+  }
+
+  /// 计算单步自由拖拽（图内平移与窗口越界移动无缝衔接）。
+  ///
+  /// 每一轴独立分解：
+  /// - 图片在该轴未超出视口时，全部位移直接移动窗口并允许超出工作区；
+  /// - 图片在该轴超出视口时，窗口已偏出工作区外则继续外移或先拉回工作区，
+  ///   窗口位于工作区内时优先消耗图内平移余量，触碰图片边缘后再无缝推动窗口超出工作区；
+  /// - 最终窗口位置仅受最小可见留边约束，避免彻底拖丢。
+  static FreeDragResult computeFreeDragStep({
+    required Rect currentBounds,
+    required Rect workArea,
+    required Size viewportSize,
+    required Size scaledSize,
+    required Offset currentOffset,
+    required Offset delta,
+    double minVisible = kMinFreeDragVisible,
+  }) {
+    if (workArea.isEmpty || delta == Offset.zero) {
+      return FreeDragResult(
+        windowBounds: currentBounds,
+        offset: currentOffset,
+        windowMoved: false,
+        imagePanned: false,
+      );
+    }
+    final x = _dragFreeAxis(
+      windowPos: currentBounds.left,
+      windowExtent: currentBounds.width,
+      viewportExtent: viewportSize.width,
+      scaledExtent: scaledSize.width,
+      offset: currentOffset.dx,
+      delta: delta.dx,
+      workMin: workArea.left,
+      workMax: workArea.right,
+      minVisible: minVisible,
+    );
+    final y = _dragFreeAxis(
+      windowPos: currentBounds.top,
+      windowExtent: currentBounds.height,
+      viewportExtent: viewportSize.height,
+      scaledExtent: scaledSize.height,
+      offset: currentOffset.dy,
+      delta: delta.dy,
+      workMin: workArea.top,
+      workMax: workArea.bottom,
+      minVisible: minVisible,
+    );
+    final nextBounds = Rect.fromLTWH(
+      x.windowPos,
+      y.windowPos,
+      currentBounds.width,
+      currentBounds.height,
+    );
+    final nextOffset = Offset(x.offset, y.offset);
+    final windowMoved =
+        (nextBounds.left - currentBounds.left).abs() > 1e-6 ||
+        (nextBounds.top - currentBounds.top).abs() > 1e-6;
+    final imagePanned =
+        (nextOffset.dx - currentOffset.dx).abs() > 1e-6 ||
+        (nextOffset.dy - currentOffset.dy).abs() > 1e-6;
+    return FreeDragResult(
+      windowBounds: nextBounds,
+      offset: nextOffset,
+      windowMoved: windowMoved,
+      imagePanned: imagePanned,
+    );
+  }
+
+  static ({double windowPos, double offset}) _dragFreeAxis({
+    required double windowPos,
+    required double windowExtent,
+    required double viewportExtent,
+    required double scaledExtent,
+    required double offset,
+    required double delta,
+    required double workMin,
+    required double workMax,
+    required double minVisible,
+  }) {
+    if (delta == 0) return (windowPos: windowPos, offset: offset);
+    var pos = windowPos;
+    var off = offset;
+    var rem = delta;
+    const eps = 1.5;
+    final canPan = scaledExtent > viewportExtent + eps;
+    final minOff = canPan ? viewportExtent - scaledExtent : off;
+    final maxOff = canPan ? 0.0 : off;
+
+    if (!canPan) {
+      pos += rem;
+      rem = 0;
+    } else if (rem > 0) {
+      if (pos < workMin) {
+        final pull = math.min(rem, workMin - pos);
+        pos += pull;
+        rem -= pull;
+      }
+      if (rem > 0 && pos + windowExtent <= workMax + 1e-6) {
+        final panRoom = math.max(0.0, maxOff - off);
+        final pan = math.min(rem, panRoom);
+        off += pan;
+        rem -= pan;
+      }
+      if (rem > 0) {
+        pos += rem;
+      }
+    } else {
+      if (pos + windowExtent > workMax) {
+        final pull = math.max(rem, workMax - (pos + windowExtent));
+        pos += pull;
+        rem -= pull;
+      }
+      if (rem < 0 && pos >= workMin - 1e-6) {
+        final panRoom = math.min(0.0, minOff - off);
+        final pan = math.max(rem, panRoom);
+        off += pan;
+        rem -= pan;
+      }
+      if (rem < 0) {
+        pos += rem;
+      }
+    }
+
+    final workExtent = math.max(1.0, workMax - workMin);
+    final vis = math.min(
+      minVisible,
+      math.min(math.max(1.0, windowExtent), workExtent),
+    );
+    final minPos = workMin + vis - windowExtent;
+    final maxPos = workMax - vis;
+    pos = pos.clamp(minPos, math.max(minPos, maxPos));
+    return (windowPos: pos, offset: off);
   }
 
   /// 将缩放后的图片偏移量钳位在视口内（小于视口时按设置居中）。

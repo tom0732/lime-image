@@ -133,6 +133,7 @@ class ViewerState extends ChangeNotifier {
   bool _stageDragging = false;
   bool _stagePointerCaptured = false;
   bool _switchingDisplay = false;
+  int _stageDisplayTransferEpoch = 0;
   bool _overlayExpanded = false;
   Rect? _boundsBeforeOverlay;
   Rect? _pendingWindowBounds;
@@ -186,6 +187,7 @@ class ViewerState extends ChangeNotifier {
   bool get overlayModalOpen => _settingsModalOpen || showGrid;
   Rect? get workArea => _workArea;
   Rect? get windowBounds => _windowBounds;
+  int get stageDisplayTransferEpoch => _stageDisplayTransferEpoch;
 
   // 幻灯片
   Timer? _slideshowTimer;
@@ -1398,7 +1400,7 @@ class ViewerState extends ChangeNotifier {
 
   void dragStageTo(Rect startBounds, Offset delta, {Offset? cursorInHost}) {
     if (!isStageMode || _workArea == null) return;
-    final next = WindowFit.clampBoundsToWorkArea(
+    final next = WindowFit.clampBoundsForFreeDrag(
       startBounds.shift(delta),
       _workArea!,
     );
@@ -1409,6 +1411,47 @@ class ViewerState extends ChangeNotifier {
         unawaited(_maybeTransferStageToDisplay(screenPt, startBounds.size));
       }
     }
+  }
+
+  /// 常驻舞台模式下统一拖拽图片：未超视口轴直接移窗并允许超出桌面，
+  /// 超视口轴先图内平移，触碰边缘后无缝推动窗口超出桌面。
+  ({bool windowMoved, bool imagePanned}) dragImageInStage(
+    Offset delta, {
+    Offset? cursorInHost,
+  }) {
+    if (!isStageMode || _workArea == null || _windowBounds == null) {
+      return (windowMoved: false, imagePanned: false);
+    }
+    final vp = viewport.isEmpty
+        ? Size(
+            _windowBounds!.width,
+            math.max(1.0, _windowBounds!.height - _chromeHeight),
+          )
+        : viewport;
+    final res = WindowFit.computeFreeDragStep(
+      currentBounds: _windowBounds!,
+      workArea: _workArea!,
+      viewportSize: vp,
+      scaledSize: contentSize * tr.scale,
+      currentOffset: tr.offset,
+      delta: delta,
+    );
+    if (res.imagePanned) {
+      tr.offset = res.offset;
+      _rememberLock();
+      markInteracting();
+      _bump();
+    }
+    if (res.windowMoved) {
+      _applyStageBounds(res.windowBounds, syncViewport: false);
+    }
+    if (cursorInHost != null && _hostWindowBounds != null) {
+      final screenPt = _hostWindowBounds!.topLeft + cursorInHost;
+      if (!_workArea!.inflate(2).contains(screenPt)) {
+        unawaited(_maybeTransferStageToDisplay(screenPt, _windowBounds!.size));
+      }
+    }
+    return (windowMoved: res.windowMoved, imagePanned: res.imagePanned);
   }
 
   void endStageDrag() {
@@ -1441,6 +1484,7 @@ class ViewerState extends ChangeNotifier {
             rect,
           );
           _hostWindowBounds = rect;
+          _stageDisplayTransferEpoch++;
           _scheduleHostWindowBounds(rect);
           _applyStageBounds(nextStage, syncViewport: false);
           return;
@@ -1461,7 +1505,8 @@ class ViewerState extends ChangeNotifier {
       final area = _workArea;
       if (cur == null || area == null) return;
       if (cur.width < kMinOverlayWindowSize.width - 1 ||
-          cur.height < kMinOverlayWindowSize.height - 1) {
+          cur.height < kMinOverlayWindowSize.height - 1 ||
+          !WindowFit.isBoundsWithinWorkArea(cur, area)) {
         _boundsBeforeOverlay = cur;
         _overlayExpanded = true;
         final expanded = WindowFit.computeOverlayExpandedBounds(

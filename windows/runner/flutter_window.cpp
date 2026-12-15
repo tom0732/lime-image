@@ -756,6 +756,12 @@ void FlutterWindow::RefreshClickThrough() {
   if (!::ScreenToClient(hwnd, &client_pt)) {
     return;
   }
+  RECT client_rect = {0, 0, 0, 0};
+  if (::GetClientRect(hwnd, &client_rect) &&
+      !::PtInRect(&client_rect, client_pt)) {
+    SetClickThrough(true);
+    return;
+  }
   const UINT raw_dpi = ::GetDpiForWindow(hwnd);
   const double scale =
       (raw_dpi > 0 ? static_cast<double>(raw_dpi) : 96.0) / 96.0;

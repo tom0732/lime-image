@@ -166,7 +166,7 @@ class _CanvasSnapshot {
   final bool rtl;
 }
 
-enum _DragMode { none, panImage, moveWindow }
+enum _DragMode { none, panImage, moveWindow, stageFreeDrag }
 
 /// 模式 1~6 / 9 的画布：滚轮 / 拖动 / 惯性 / 触控板 / 双击
 class ImageCanvas extends StatefulWidget {
@@ -206,13 +206,15 @@ class _ImageCanvasState extends State<ImageCanvas>
   bool _pressingHand = false;
   bool _nativeWindowDragging = false;
   bool _stageWindowDragging = false;
+  bool _stageMovedWindow = false;
   bool _primaryDown = false;
   bool _primaryMoved = false;
   bool _primaryDownMenuWasOpen = false;
   _DragMode _dragMode = _DragMode.none;
-  Offset _downLocal = Offset.zero;
-  Offset _primaryDownPos = Offset.zero;
+  int _stageTransferEpoch = 0;
+  Offset _primaryDownGlobal = Offset.zero;
   Offset _stageDragStartGlobal = Offset.zero;
+  Offset _lastGlobalPointer = Offset.zero;
   Rect? _stageDragStartBounds;
   Offset _lastPointer = Offset.zero;
   StreamSubscription<void>? _dragEndSub;
@@ -480,29 +482,39 @@ class _ImageCanvasState extends State<ImageCanvas>
       _primaryDown = true;
       _primaryMoved = false;
       _primaryDownMenuWasOpen = ContextMenuRegion.menuOpen;
-      _primaryDownPos = e.localPosition;
+      _primaryDownGlobal = e.position;
     } else {
       _primaryDown = false;
     }
     if (!isPrimary && !isPanBtn) return;
 
     final canMoveWindow = !s.isFullscreen && !s.isMaximized;
+    final useStageFreeDrag =
+        s.isStageMode && canMoveWindow && isPrimary && isPanBtn && !altPressed;
     final wantMoveWindow =
+        !useStageFreeDrag &&
         isPrimary &&
         canMoveWindow &&
         (altPressed || !s.canPanImageInside || panBtn != DragButton.left);
 
-    _downLocal = e.localPosition;
     _lastPointer = e.localPosition;
     _stageDragStartGlobal = e.position;
+    _lastGlobalPointer = e.position;
     _stageDragStartBounds = s.windowBounds;
+    _stageTransferEpoch = s.stageDisplayTransferEpoch;
     _nativeWindowDragging = false;
     _stageWindowDragging = false;
+    _stageMovedWindow = false;
     if (s.isStageMode) {
       s.setStagePointerCaptured(true);
     }
 
-    if (wantMoveWindow) {
+    if (useStageFreeDrag) {
+      _dragMode = _DragMode.stageFreeDrag;
+      _setPressingHand(true);
+      _tracker = VelocityTracker.withKind(e.kind)
+        ..addPosition(e.timeStamp, e.position);
+    } else if (wantMoveWindow) {
       _dragMode = _DragMode.moveWindow;
       _setPressingHand(true);
     } else if (isPanBtn && s.canPanImageInside) {
@@ -517,13 +529,37 @@ class _ImageCanvasState extends State<ImageCanvas>
   }
 
   void _onMove(PointerMoveEvent e) {
-    if (_primaryDown && (e.localPosition - _primaryDownPos).distance >= 4.0) {
+    if (_primaryDown && (e.position - _primaryDownGlobal).distance >= 4.0) {
       _primaryMoved = true;
+    }
+    if (_dragMode == _DragMode.stageFreeDrag) {
+      if (!_stageWindowDragging &&
+          (e.position - _stageDragStartGlobal).distance < 2.0) {
+        return;
+      }
+      _primaryMoved = true;
+      if (!_stageWindowDragging) {
+        _stageWindowDragging = true;
+        _lastGlobalPointer = _stageDragStartGlobal;
+        _stageTransferEpoch = s.stageDisplayTransferEpoch;
+        s.beginStageDrag();
+      }
+      if (_stageTransferEpoch != s.stageDisplayTransferEpoch) {
+        _stageTransferEpoch = s.stageDisplayTransferEpoch;
+        _lastGlobalPointer = e.position;
+        return;
+      }
+      final delta = e.position - _lastGlobalPointer;
+      _lastGlobalPointer = e.position;
+      _tracker?.addPosition(e.timeStamp, e.position);
+      final step = s.dragImageInStage(delta, cursorInHost: e.position);
+      if (step.windowMoved) _stageMovedWindow = true;
+      return;
     }
     if (_dragMode == _DragMode.moveWindow) {
       if (_nativeWindowDragging) return;
       if (!_stageWindowDragging &&
-          (e.localPosition - _downLocal).distance < 2.0) {
+          (e.position - _stageDragStartGlobal).distance < 2.0) {
         return;
       }
       _primaryMoved = true;
@@ -531,7 +567,14 @@ class _ImageCanvasState extends State<ImageCanvas>
         if (!_stageWindowDragging) {
           _stageWindowDragging = true;
           _stageDragStartBounds = s.windowBounds;
+          _stageTransferEpoch = s.stageDisplayTransferEpoch;
           s.beginStageDrag();
+        }
+        if (_stageTransferEpoch != s.stageDisplayTransferEpoch) {
+          _stageTransferEpoch = s.stageDisplayTransferEpoch;
+          _stageDragStartGlobal = e.position;
+          _stageDragStartBounds = s.windowBounds;
+          return;
         }
         final startBounds = _stageDragStartBounds;
         if (startBounds != null) {
@@ -580,24 +623,27 @@ class _ImageCanvasState extends State<ImageCanvas>
     final mode = _dragMode;
     final wasNativeDrag = _nativeWindowDragging;
     final wasStageDrag = _stageWindowDragging;
+    final movedWindow = _stageMovedWindow;
     final isPrimaryClick =
         _primaryDown &&
         !_primaryMoved &&
         !wasNativeDrag &&
         !wasStageDrag &&
         !_primaryDownMenuWasOpen &&
-        (e.localPosition - _primaryDownPos).distance < 4.0;
+        (e.position - _primaryDownGlobal).distance < 4.0;
     _primaryDown = false;
     _primaryMoved = false;
     _primaryDownMenuWasOpen = false;
     _dragMode = _DragMode.none;
     _nativeWindowDragging = false;
     _stageWindowDragging = false;
+    _stageMovedWindow = false;
     _stageDragStartBounds = null;
     if (wasStageDrag) s.endStageDrag();
     s.setStagePointerCaptured(false);
     if (_pressingHand) _setPressingHand(false);
-    if (mode == _DragMode.panImage) {
+    if (mode == _DragMode.panImage ||
+        (mode == _DragMode.stageFreeDrag && !movedWindow && wasStageDrag)) {
       final v = _tracker?.getVelocity().pixelsPerSecond ?? Offset.zero;
       _tracker = null;
       if (!isPrimaryClick) _startInertia(v);
@@ -621,6 +667,7 @@ class _ImageCanvasState extends State<ImageCanvas>
     _primaryDown = false;
     _primaryMoved = false;
     _primaryDownMenuWasOpen = false;
+    _stageMovedWindow = false;
     if (_stageWindowDragging) {
       _stageWindowDragging = false;
       _stageDragStartBounds = null;
