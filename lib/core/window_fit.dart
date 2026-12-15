@@ -555,11 +555,11 @@ class WindowFit {
       math.min(math.max(1.0, rect.height), workArea.height),
     );
     final minLeft = workArea.left + visW - rect.width;
-    final maxLeft = workArea.right - visW;
+    final maxLeft = math.max(minLeft, workArea.right - visW);
     final minTop = workArea.top + visH - rect.height;
-    final maxTop = workArea.bottom - visH;
-    final left = rect.left.clamp(minLeft, math.max(minLeft, maxLeft));
-    final top = rect.top.clamp(minTop, math.max(minTop, maxTop));
+    final maxTop = math.max(minTop, workArea.bottom - visH);
+    final left = rect.left.clamp(minLeft, maxLeft).toDouble();
+    final top = rect.top.clamp(minTop, maxTop).toDouble();
     return Rect.fromLTWH(left, top, rect.width, rect.height);
   }
 
